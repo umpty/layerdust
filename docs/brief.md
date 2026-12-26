@@ -101,7 +101,7 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 
 What can change between the plan and the removal is looked at again right before each removal:
 
-- An image first gets a name of this program, then loses the planned names, and then that one. The daemon removes an image with its last name only, so an image that got a new name stays, and one that got a container is refused by the daemon. An interrupted run leaves the name `layerdust.invalid/leftover`, and the next one cleans it up.
+- An image is removed by its names, one after another, and one without a name gets a name of this program first. The daemon removes an image with its last name only, so an image that got a new name stays, and it refuses when a container uses it, after which the names are given back. An interrupted run can leave the name `layerdust.invalid/leftover`, and the next one cleans it up.
 - A container has to have the same state and the same times, a volume the same date and the same size.
 - Build cache is removed by the daemon with the same limit of time, so what was used since stays.
 

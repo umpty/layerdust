@@ -154,6 +154,8 @@ type Daemon struct {
 	Busy bool
 	// Broken is a path at which the daemon fails.
 	Broken string
+	// Heals is after how many failures it goes on, or 0 for never.
+	Heals int
 
 	lock     sync.Mutex
 	before   func(method, path string)
@@ -246,6 +248,11 @@ func (d *Daemon) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	content, refused := d.answer(request, path)
 	if d.Broken != "" && d.Broken == path {
 		refused = &refusal{http.StatusInternalServerError, "out of order"}
+
+		d.Heals--
+		if d.Heals == 0 {
+			d.Broken = ""
+		}
 	}
 
 	if refused != nil {
@@ -583,6 +590,23 @@ func (d *Daemon) remove(kind, name string) (any, *refusal) {
 	return struct{}{}, nil
 }
 
+// without returns the names that are left without one. The hashes of a repository go with its last tag.
+func (i *Image) without(name string) (names, digests []string) {
+	names, digests = without(i.Names, name), without(i.Digests, name)
+	if strings.Contains(name, "@") {
+		return names, digests
+	}
+
+	repository := name[:strings.LastIndexByte(name, ':')+1]
+	if !slices.ContainsFunc(names, func(other string) bool { return strings.HasPrefix(other, repository) }) {
+		digests = slices.DeleteFunc(digests, func(other string) bool {
+			return strings.HasPrefix(other, strings.TrimSuffix(repository, ":")+"@")
+		})
+	}
+
+	return names, digests
+}
+
 // removeImage takes one name. With the last name the image goes, unless a container uses it.
 func (d *Daemon) removeImage(name string) (any, *refusal) {
 	image := d.image(name)
@@ -594,27 +618,18 @@ func (d *Daemon) removeImage(name string) (any, *refusal) {
 		return nil, &refusal{http.StatusConflict, "conflict: image is referenced in multiple repositories"}
 	}
 
-	names, digests := without(image.Names, name), without(image.Digests, name)
+	names, digests := image.without(name)
 
-	if !strings.Contains(name, "@") {
-		repository := name[:strings.LastIndexByte(name, ':')+1]
-		if !slices.ContainsFunc(names, func(other string) bool { return strings.HasPrefix(other, repository) }) {
-			digests = slices.DeleteFunc(digests, func(other string) bool {
-				return strings.HasPrefix(other, strings.TrimSuffix(repository, ":")+"@")
-			})
-		}
-	}
-
-	if name != image.ID && len(names)+len(digests) > 0 {
+	// The store of containerd shows a name with a hash for every image. Removing by one takes all names in one go.
+	shown := d.Containerd && strings.Contains(name, "@") && !slices.Contains(image.Names, name)
+	if name != image.ID && len(names)+len(digests) > 0 && !shown {
 		image.Names, image.Digests = names, digests
 
 		return []any{}, nil
 	}
 
-	for _, container := range d.Containers {
-		if container.Image == image.ID {
-			return nil, &refusal{http.StatusConflict, "conflict: container " + container.ID + " is using its referenced image"}
-		}
+	if slices.ContainsFunc(d.Containers, func(one *Container) bool { return one.Image == image.ID }) {
+		return nil, &refusal{http.StatusConflict, "conflict: a container is using its referenced image"}
 	}
 
 	d.Images = slices.DeleteFunc(d.Images, func(one *Image) bool { return one == image })

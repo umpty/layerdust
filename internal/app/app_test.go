@@ -424,3 +424,13 @@ func TestTellsHowToTakeTheBuildCacheAlong(t *testing.T) {
 	session.check("Together: 25.0 MB", "", "clean", "--dry-run", "--cache-age", "0s")
 	session.check(note+"--cache --cache-age 0", "", "clean", "--dry-run", "--image", "blog-app")
 }
+
+func TestAsksAgainWhenSomethingDisappearedMeanwhile(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"/system/df", "/images/json"} {
+		session := newSession(t)
+		session.fake.Broken, session.fake.Heals = path, 2
+		session.check("526 MB together", "")
+	}
+}

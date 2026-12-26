@@ -507,37 +507,68 @@ func TestDaemonKeepsWhatComesIntoUse(t *testing.T) {
 
 	lab := newLab(t)
 
-	for name, change := range map[string]func(id string){
-		"a name":      func(id string) { lab.docker("tag", id, "keep:me") },
-		"a container": func(id string) { lab.docker("create", "--name", "user", id, "true") },
+	tag := func(id string) { lab.docker("tag", id, "race:kept") }
+	use := func(id string) { lab.docker("create", "--name", "user", id, "true") }
+
+	for _, test := range []struct {
+		name   string
+		names  []string
+		change func(id string)
+	}{
+		{"a name for an image without one", nil, tag},
+		{"a container for an image without a name", nil, use},
+		{"another name in the same repository", []string{"race:1"}, tag},
+		{"a container for an image with two names", []string{"race:1", "race:2"}, use},
 	} {
-		for wait := range 6 {
-			id := lab.untagged(fmt.Sprintf("FROM %s\nRUN echo %s %d > /which\n", lab.base, name, wait))
-			inTime := false
-			address, changed := lab.between(wait, func() {
-				if inTime = lab.exists("image", id); inTime {
-					change(id)
-				}
-			})
-
-			_, stderr, code := lab.runAt(address, "clean", "--yes", "--image-age", "0", "--image", id)
-			t.Logf("%s before request %d: in time %v, exit code %d, %s", name, wait, inTime, code, strings.TrimSpace(stderr))
-
-			if changed() && inTime && (code != 1 || !lab.exists("image", id)) {
-				t.Errorf("%s before request %d: the image is gone", name, wait)
-			}
-
-			//nolint:errcheck // one of them is not there
-			_, _ = lab.try("rm", "user")
-			lab.ask("clean", "--yes", "--image-age", "0")
-
-			if names := lab.docker("images", "--all", "--format", "{{.Repository}}"); strings.Contains(names, "layerdust") {
-				t.Errorf("%s before request %d: a name of ours stays:\n%s", name, wait, names)
-			}
-
-			//nolint:errcheck // it is not always there
-			_, _ = lab.try("rmi", "keep:me")
+		for wait := range 7 {
+			lab.race(test.name, test.names, test.change, wait)
 		}
+	}
+}
+
+// race lets something happen to an image before a certain request of its removal.
+func (l *lab) race(what string, names []string, change func(id string), wait int) {
+	l.t.Helper()
+
+	id := l.untagged(fmt.Sprintf("FROM %s\nRUN echo '%s %d' > /which\n", l.base, what, wait))
+	for _, name := range names {
+		l.docker("tag", id, name)
+	}
+
+	inTime := false
+	address, changed := l.between(wait, func() {
+		if inTime = l.exists("image", id); inTime {
+			change(id)
+		}
+	})
+
+	_, stderr, code := l.runAt(address, "clean", "--yes", "--image-age", "0", "--image", id)
+	l.t.Logf("%s, before request %d: in time %v, exit code %d, %s", what, wait, inTime, code, strings.TrimSpace(stderr))
+
+	if changed() && inTime {
+		if code != 1 || !l.exists("image", id) {
+			l.t.Errorf("%s, before request %d: the image is gone", what, wait)
+		}
+
+		if l.exists("container", "user") {
+			l.keeps("image", names...)
+		}
+	}
+
+	l.forget("rm", "user")
+	l.forget("rmi", "race:1", "race:2", "race:kept")
+	l.ask("clean", "--yes", "--image-age", "0")
+
+	if left := l.docker("images", "--all", "--format", "{{.Repository}}"); strings.Contains(left, "layerdust") {
+		l.t.Errorf("%s, before request %d: a name of ours stays:\n%s", what, wait, left)
+	}
+}
+
+// forget removes things that may be there.
+func (l *lab) forget(command string, names ...string) {
+	for _, name := range names {
+		//nolint:errcheck // see above
+		_, _ = l.try(command, name)
 	}
 }
 

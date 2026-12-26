@@ -158,7 +158,7 @@ func (d *Daemon) Usage(ctx context.Context) (Usage, error) {
 	}
 
 	var answer usageAnswer
-	if err := d.get(ctx, "/system/df", query, &answer); err != nil {
+	if err := d.getSteady(ctx, "/system/df", query, &answer); err != nil {
 		return Usage{}, fmt.Errorf("ask the daemon what takes space: %w", err)
 	}
 
@@ -177,7 +177,7 @@ func (d *Daemon) Volumes(ctx context.Context) ([]Volume, error) {
 	}
 
 	var answer usageAnswer
-	if err := d.get(ctx, "/system/df", query, &answer); err != nil {
+	if err := d.getSteady(ctx, "/system/df", query, &answer); err != nil {
 		return nil, fmt.Errorf("ask the daemon for the volumes: %w", err)
 	}
 
@@ -196,7 +196,7 @@ func (d *Daemon) Images(ctx context.Context) ([]ImageSummary, error) {
 	}
 
 	var images []ImageSummary
-	if err := d.get(ctx, "/images/json", query, &images); err != nil {
+	if err := d.getSteady(ctx, "/images/json", query, &images); err != nil {
 		return nil, fmt.Errorf("ask the daemon for the images: %w", err)
 	}
 
@@ -387,6 +387,25 @@ func (d *Daemon) PruneCache(ctx context.Context, unused time.Duration, reach Rea
 	}
 
 	return pruned, nil
+}
+
+// getSteady asks for a list with sizes. A daemon fails at that when something disappears while it reads, so it is asked
+// again.
+func (d *Daemon) getSteady(ctx context.Context, path string, query url.Values, into any) error {
+	const tries, pause = 4, 300 * time.Millisecond
+
+	for try := 1; ; try++ {
+		err := d.get(ctx, path, query, into)
+		if _, refused := errors.AsType[*RefusalError](err); !refused || try == tries {
+			return err
+		}
+
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return fmt.Errorf("stopped: %w", context.Cause(ctx))
+		}
+	}
 }
 
 func (d *Daemon) get(ctx context.Context, path string, query url.Values, into any) error {
