@@ -173,12 +173,14 @@ func (m message) stored(driver string) int64 {
 	}
 
 	if driver == localFile {
-		// Two lengths, and the numbers of the fields with their own lengths around the text and the time.
-		const around = 24
+		// Two lengths, and the fields with their numbers and lengths around the text and the time.
+		const around = 27
 
 		return int64(len(text)) + around
 	}
 
+	// The daemon sends a time with all its digits, and stores it without the zeros at the end.
+	moment = append(bytes.TrimRight(bytes.TrimSuffix(moment, []byte("Z")), "0"), 'Z')
 	frame := len(`{"log":"","stream":"","time":""}`) + 1
 
 	return int64(frame + len(m.stream) + len(moment) + escaped(text))

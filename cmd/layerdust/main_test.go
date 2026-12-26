@@ -303,7 +303,7 @@ func build(t *testing.T) string {
 	t.Helper()
 
 	binary := filepath.Join(t.TempDir(), "layerdust")
-	arguments := []string{"build", "-o", binary}
+	arguments := []string{buildCommand, "-o", binary}
 	if os.Getenv("GOCOVERDIR") != "" {
 		arguments = append(arguments, "-cover", "-covermode=atomic")
 	}
