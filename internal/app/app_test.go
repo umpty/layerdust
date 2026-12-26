@@ -102,7 +102,7 @@ func TestShowsWhatTakesTheSpace(t *testing.T) {
 150 MB no project
 Certainly not needed: 37.0 MB. To see and remove it: layerdust clean`, "")
 
-	session.check(`80.0 MB 80.0 MB volume blog_data blog unknown by name of a project that is down, may hold data
+	session.check(`80.0 MB 80.0 MB volume blog_data blog unknown by name no container, its project is down, may hold data
 60.0 MB 160 MB image blog-app:latest blog unknown by name no container, built here for blog
 0 B 100 MB image debian:13 - unknown by name no container, known to a registry
 12.0 MB 12.0 MB cache build steps - 30 days ago not needed not used since`, "", "list")
@@ -385,4 +385,16 @@ func TestShowsNoSecretFromTheBuildCache(t *testing.T) {
 			t.Errorf("%q shows a password, or %v", arguments, err)
 		}
 	}
+}
+
+func TestSaysThatALongLogTakesMore(t *testing.T) {
+	t.Parallel()
+
+	session := newSession(t)
+	session.fake.Containers[1].Log = []string{strings.Repeat("a", 3000), strings.Repeat("b", 3000)}
+	session.check("> 1.0 MB 1.0 MB container shop-job-1", "", "list", "--log-limit", "4K")
+	session.check("more than 1.0 MB container shop-job-1\nTogether: more than 1.0 MB", "", "clean", "--dry-run", "--container",
+		"shop-job-1", "--log-limit", "4K")
+	session.check(`"log_partial":true`, "", "why", "shop-job-1", "--json", "--log-limit", "4K")
+	session.check("log more than 3.1 kB, json-file without a limit", "", "why", "shop-job-1", "--log-limit", "4K")
 }

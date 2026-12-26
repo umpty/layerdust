@@ -184,6 +184,11 @@ type Log struct {
 	Unread string
 }
 
+// Open tells that the log takes more than its size says.
+func (l Log) Open() bool {
+	return l.Partial || l.Unread != "" && (l.Driver == jsonFile || l.Driver == localFile)
+}
+
 // Volume is a volume.
 type Volume struct {
 	// Name is its name.

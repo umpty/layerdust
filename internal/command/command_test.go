@@ -15,7 +15,7 @@ import (
 const volumes = "volumes"
 
 func defaults(name command.Name) command.Input {
-	return command.Input{Command: name, ImageAge: 24 * time.Hour, CacheAge: 7 * 24 * time.Hour, LogLimit: 64_000_000}
+	return command.Input{Command: name, ImageAge: 24 * time.Hour, CacheAge: 7 * 24 * time.Hour, LogLimit: command.NoLimitGiven}
 }
 
 func with(name command.Name, change func(input *command.Input)) command.Input {

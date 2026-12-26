@@ -116,7 +116,8 @@ func example(name Name) string {
 func notes(name Name) string {
 	switch name {
 	case List:
-		return "FREES is what comes free when only that object goes. A < means at most: Docker does not tell all of it.\n" +
+		return "FREES is what comes free when only that object goes. A < means at most, because Docker does not tell all\n" +
+			"of it, and a > means more, because not all of a log was read.\n" +
 			"VERDICT is one of:\n" +
 			"  not needed  goes with layerdust clean\n" +
 			"  by name     may be needed, goes only when it is named\n" +

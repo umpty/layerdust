@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// NoLimitGiven leaves it to the program how much of a log to read.
+const NoLimitGiven = -1
+
 // Name is a command of the program.
 type Name string
 
@@ -47,7 +50,6 @@ const (
 const (
 	defaultImageAge = 24 * time.Hour
 	defaultCacheAge = 7 * 24 * time.Hour
-	defaultLogLimit = 64_000_000
 )
 
 var (
@@ -77,7 +79,7 @@ type Input struct {
 	Context string
 	// JSON asks for output for programs.
 	JSON bool
-	// LogLimit is how much of each log is read.
+	// LogLimit is how much of each log is read, or NoLimitGiven.
 	LogLimit int64
 	// AskRegistry asks whether images can be pulled again.
 	AskRegistry bool
@@ -142,7 +144,7 @@ func options() []option {
 			text(func(input *Input) *string { return &input.Context }),
 		},
 		{"json", "", "", "print one JSON document", reading, on(func(input *Input) *bool { return &input.JSON })},
-		{"log-limit", "", "size", "read at most this much of each log (default 64M)", reading, setLogLimit},
+		{"log-limit", "", "size", "read at most this much of each log (default 64M, 1M over a network)", reading, setLogLimit},
 		{
 			"ask-registry", "", "", "ask the registries whether unused images can be pulled again",
 			[]Name{List, Why},
@@ -281,7 +283,7 @@ func setLogLimit(input *Input, value string) error {
 
 // Parse reads the arguments of the program.
 func Parse(arguments []string) (*Input, error) {
-	input := &Input{Command: Overview, ImageAge: defaultImageAge, CacheAge: defaultCacheAge, LogLimit: defaultLogLimit}
+	input := &Input{Command: Overview, ImageAge: defaultImageAge, CacheAge: defaultCacheAge, LogLimit: NoLimitGiven}
 
 	given, err := split(arguments)
 	words := input.command(given)

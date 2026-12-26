@@ -33,6 +33,8 @@ type Entry struct {
 	FreesAtMost int64 `json:"frees_at_most"`
 	// LogSize is the part of Size that is the log of a container.
 	LogSize int64 `json:"log_size,omitempty"`
+	// LogPartial tells that the log takes more than that, because not all of it was read.
+	LogPartial bool `json:"log_partial,omitempty"`
 	// LogUnlimited tells that the log of a container grows without a limit.
 	LogUnlimited bool `json:"log_unlimited,omitempty"`
 	// Count is the number of pieces in a group of build cache.
@@ -126,6 +128,7 @@ func (v *View) containers() []*Entry {
 		entry.LastUsed = when(container.LastUsed(v.Stock.Taken))
 		entry.LogSize = container.Log.Size
 		entry.LogUnlimited = !container.Log.Limited
+		entry.LogPartial = container.Log.Open()
 
 		if container.Project != "" {
 			entry.Projects = []string{container.Project}
@@ -240,6 +243,10 @@ func (v *View) List(entries []*Entry) string {
 			frees = "<" + size(entry.FreesAtMost)[1:]
 		}
 
+		if entry.LogPartial {
+			frees = ">" + size(entry.FreesAtLeast)[1:]
+		}
+
 		used := unknown
 		if entry.LastUsed != nil {
 			used = plain.Ago(*entry.LastUsed, v.Stock.Taken)
@@ -285,7 +292,7 @@ func (v *View) Plan(planned *plan.Plan) string {
 			name = plain.Count(len(item.Records), "piece")
 		}
 
-		rows.row(fmt.Sprintf("%22s", Span(planned.Alone(item))), string(item.Key.Kind), name, item.Reason)
+		rows.row(fmt.Sprintf("%22s", v.more(item)+Span(planned.Alone(item))), string(item.Key.Kind), name, item.Reason)
 
 		for _, other := range item.Names {
 			if other != item.Title && item.OnlyName == "" {
@@ -294,12 +301,28 @@ func (v *View) Plan(planned *plan.Plan) string {
 		}
 	}
 
-	text := v.Head() + "\n" + rows.String() + "\nTogether: " + Span(planned.Freed) + unsized(planned) + "\n"
+	more := ""
+	for _, item := range planned.Items {
+		more = cmp.Or(more, v.more(item))
+	}
+
+	text := v.Head() + "\n" + rows.String() + "\nTogether: " + more + Span(planned.Freed) + unsized(planned) + "\n"
 	if v.stays(planned) {
 		text += "Build cache that stays holds layers of these images too. To take it along: --cache --cache-age 0\n"
 	}
 
 	return text
+}
+
+// more is what to put before the size of a container whose log is longer than what was read of it.
+func (v *View) more(item *plan.Item) string {
+	for _, container := range v.Stock.Containers {
+		if item.Key.Kind == stock.KindContainer && container.ID == item.Key.ID && container.Log.Open() {
+			return "more than "
+		}
+	}
+
+	return ""
 }
 
 // stays tells whether layers of the planned images stay on the disk, because of build cache outside the plan.

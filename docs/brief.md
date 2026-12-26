@@ -96,7 +96,7 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 | Answers of the daemon | Limited in size, checked on type, redirects are refused. Loops in parents end. Every name is written with its invisible characters spelled out, so that it cannot deceive |
 | Instructions of images and build cache | They can hold passwords. They are compared in memory and never shown |
 | Options of volumes | They can hold passwords. Never shown |
-| Logs | At most 64 MB of each is read, to count it. Never shown |
+| Logs | At most 64 MB of each is read, over a network 1 MB, to count it. Never shown |
 | The registry | Asked only with `--ask-registry` or `--pullable`, by the daemon, without the password of the user |
 
 What can change between the plan and the removal is looked at again right before each removal:
