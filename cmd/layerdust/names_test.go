@@ -71,8 +71,8 @@ func (l *lab) again(names []string, built string, wait int) {
 	l.t.Logf("%s: exit code %d, %s", what, code, strings.TrimSpace(stderr))
 
 	done := l.read(stdout).Items[0]
-	if removed := !l.exists("image", old); removed != done.Removed || removed != (code == 0) {
-		l.t.Errorf("%s: removed is %v, and the image is gone is %v", what, done.Removed, removed)
+	if !l.honest(done, code, old) {
+		l.t.Errorf("%s: exit code %d, %+v", what, code, done)
 	}
 
 	// The older stores have no way to take the first of two names from the planned image only.
@@ -84,6 +84,17 @@ func (l *lab) again(names []string, built string, wait int) {
 
 	l.forget("rmi", names...)
 	l.forget("rmi", old, newer)
+}
+
+// honest tells whether the answer fits an image of which a name may have moved, and that nobody else removed.
+func (l *lab) honest(done *item, code int, id string) bool {
+	l.t.Helper()
+
+	if done.Removed {
+		return code == 0 && !done.Already && !l.exists("image", id)
+	}
+
+	return code == 1 && done.Kept != ""
 }
 
 func (l *lab) names(name, id string) bool {
