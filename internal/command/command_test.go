@@ -189,3 +189,15 @@ func TestCompletesInAShell(t *testing.T) {
 		}
 	}
 }
+
+func FuzzParseGivesACommandOrAnError(f *testing.F) {
+	f.Add("clean --image=a --cache-age 3d -- x")
+	f.Add("--log-limit 9G list -q --")
+
+	f.Fuzz(func(t *testing.T, line string) {
+		input, err := command.Parse(strings.Fields(line))
+		if input == nil || err == nil && command.Usage(input.Command) == "" {
+			t.Errorf("%q: %+v, %v", line, input, err)
+		}
+	})
+}

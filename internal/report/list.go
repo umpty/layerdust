@@ -308,7 +308,12 @@ func (v *View) Plan(planned *plan.Plan) string {
 
 	text := v.Head() + "\n" + rows.String() + "\nTogether: " + more + Span(planned.Freed) + unsized(planned) + "\n"
 	if v.stays(planned) {
-		text += "Build cache that stays holds layers of these images too. To take it along: --cache --cache-age 0\n"
+		along := "--cache --cache-age 0"
+		if planned == v.Unneeded {
+			along = "--cache-age 0"
+		}
+
+		text += "Build cache that stays holds layers of these images too. To take it along: " + along + "\n"
 	}
 
 	return text

@@ -398,3 +398,29 @@ func TestSaysThatALongLogTakesMore(t *testing.T) {
 	session.check(`"log_partial":true`, "", "why", "shop-job-1", "--json", "--log-limit", "4K")
 	session.check("log more than 3.1 kB, json-file without a limit", "", "why", "shop-job-1", "--log-limit", "4K")
 }
+
+func TestTellsHowToTakeTheBuildCacheAlong(t *testing.T) {
+	t.Parallel()
+
+	const regular, root = "regular", "root"
+
+	const note = "Build cache that stays holds layers of these images too. To take it along: "
+
+	session := newSession(t)
+	used := fake.Now().Add(-time.Hour)
+	session.fake.Records = []*fake.Record{
+		{ID: root, Type: regular, Description: "from local ", Shared: true, LastUsedAt: &used},
+		{
+			ID: "lost", Parents: []string{root}, Type: regular, Description: "mount / from exec make lost", Shared: true,
+			Size: 25_000_000, LastUsedAt: &used,
+		},
+		{
+			ID: "blog", Parents: []string{root}, Type: regular, Description: "mount / from exec make blog", Shared: true,
+			Size: 60_000_000, LastUsedAt: &used,
+		},
+	}
+
+	session.check(note+"--cache-age 0", "", "clean", "--dry-run")
+	session.check("Together: 25.0 MB", "", "clean", "--dry-run", "--cache-age", "0s")
+	session.check(note+"--cache --cache-age 0", "", "clean", "--dry-run", "--image", "blog-app")
+}

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/umpty/layerdust/internal/plain"
 )
@@ -83,4 +84,22 @@ func TestShortensHashes(t *testing.T) {
 			t.Errorf("ShortID(%q) = %q", id, got)
 		}
 	}
+}
+
+func FuzzTextShowsOnlyWhatCanBeSeen(f *testing.F) {
+	f.Add("node:22")
+	f.Add("a\x1b[2J\u202e\xff\u0301")
+
+	f.Fuzz(func(t *testing.T, name string) {
+		text := plain.Text(name)
+		for _, letter := range text {
+			if !unicode.IsGraphic(letter) || unicode.IsSpace(letter) && letter != ' ' {
+				t.Errorf("Text(%q) = %q", name, text)
+			}
+		}
+
+		if again := plain.Text(text); again != text {
+			t.Errorf("Text(%q) = %q", text, again)
+		}
+	})
 }
