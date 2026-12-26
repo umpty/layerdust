@@ -39,6 +39,7 @@ Measured with `du` on the disk of the daemon, by the tests in this repository, o
 - **Logs are not counted at all.** By default they grow without a limit.
 - **A container keeps the layers of an image that is gone from every list**, after a rebuild or `docker rmi --force`.
 - **Overlay2 counts bytes, and the disk gives whole blocks.** Images with many small files take more than every number says.
+- **Volumes count with the length of their files.** `docker system df` says 1.1 GB for a volume with one file of that length that is one hole and takes nothing. On overlay2 it says the same of the files that a container wrote.
 
 ## What makes this one worth using
 
@@ -61,11 +62,15 @@ Go: the program is a client of an HTTP interface over sockets, TLS and ssh, whic
 
 | Verdict | What gets it |
 |---|---|
-| Not needed | An image without a name and without a hash name, that no container uses, that no image is made from, older than a day. Build cache that no build used for a week, and that nothing newer is made on |
+| Not needed | An image without a name and without a hash name, that no container uses or mounts, that no image is made from and no service wants, and that is certainly here for more than a day. Build cache that no build used for a week, and that nothing newer is made on |
 | By name | Everything else that could go: images with a name, images pulled by their hash, stopped containers, volumes, recent build cache |
-| In use | Images of a container, also of a stopped one, volumes that a container mounts, containers that run, build cache of a running build |
+| In use | Images that a container runs or mounts, also a stopped one, volumes that a container mounts, containers that run, build cache of a running build |
 
-A volume never goes without its name. An image with a made up date, as some build tools set, has no known age and goes by name only.
+A volume never goes without its name.
+
+The date in an image is only what its builder wrote there. Docker gives a build a date with a fraction of a second, and a tool that sets the date by hand, for example with `SOURCE_DATE_EPOCH`, gives a whole second. So a date is trusted only with a fraction, when it is not older than Docker and not older than a layer below. Where the daemon tells more, the latest counts: when the image was built here, when it got its last name, and what it noted about loading and pulling. An image without a date to trust has no known age and goes by name only.
+
+`--pullable` takes an image only when the registry gives exactly this one under each of its names. That an older image is still there under its hash does not count, because a project asks for the name. The registry is asked again right before the removal.
 
 ## Non goals
 
@@ -101,16 +106,23 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 
 What can change between the plan and the removal is looked at again right before each removal:
 
-- An image is removed by its names, one after another, and one without a name gets a name of this program first. The daemon removes an image with its last name only, so an image that got a new name stays, and it refuses when a container uses it, after which the names are given back. An interrupted run can leave the name `layerdust.invalid/leftover`, and the next one cleans it up.
+- An image is looked at with its names, and with the containers that run or mount it. On the store of containerd each name then goes together with the hash of the image. The daemon takes such a pair only while it is true, so a name that moves to a new image at that moment stays with it.
+- The older stores know no such pair. There the last name goes by the ID of the image, without force. The daemon refuses that when the image has a second name or a container, and it never takes another image. The names before the last one are each looked at first, and go as they are.
+- An image without a name gets one of this program first, because the daemon removes an image with its last name only: one that got a name meanwhile stays. An interrupted run can leave the name `layerdust.invalid/leftover`. The next one takes it away, and never the image with it.
+- When the daemon refuses halfway, the names that went are given back, except one that belongs to a newer image by now. When that fails too, the message has the commands that do it.
 - A container has to have the same state and the same times, a volume the same date and the same size.
 - Build cache is removed by the daemon with the same limit of time, so what was used since stays.
 
-Out of scope: a name that moves to a newly built image within the millisecond between the check and the removal takes that new image along. The daemon has no way to prevent it. The program notices and says so.
+Two moments are left that the daemon gives no way to close, both of about a millisecond:
+
+- On the older stores, for an image with several names: when one of them that is not the last moves to a newly built image just between the look and the removal, that new image goes with it. The answer of the daemon shows it, and the program says so and fails. When the new image has a second name, it loses only this one, and that is not noticed.
+- A container that mounts an image by its name, made just between the look and the removal: the daemon does not protect the image then when it is removed by its hash. The container holds the files and starts all the same, but the image is gone from the list.
 
 ## Choices
 
 - **Nothing without a name counts as needed, everything with a name does.** A name is the only sign Docker has that somebody wants an image. Age says nothing: the oldest image can be that of the project of next week.
 - **A range instead of a guess.** The daemon does not say which layers the build cache holds. They are found by comparing the instructions, the order and the sizes. Where two images fit, the program gives the least and the most.
+- **An upper limit instead of a promise.** Docker measures the length of files in volumes, and nobody but root on the machine of the daemon can measure what they take. So nothing is promised at least, and the size says `up to`.
 - **The clock of the daemon.** All ages are compared with the time of the daemon, because that of the user can be off.
 - **No removal of stopped containers by default**, although `docker system prune` does it: they hold files, a log and settings that nothing else has.
 

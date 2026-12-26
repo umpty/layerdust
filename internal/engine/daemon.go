@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/umpty/layerdust/internal/plain"
 )
 
 const (
@@ -295,6 +297,51 @@ func (d *Daemon) Plugins(ctx context.Context) (int, error) {
 	return len(plugins), nil
 }
 
+// Services lists the services of a swarm, which only its managers know.
+func (d *Daemon) Services(ctx context.Context) ([]Service, error) {
+	if !d.Info.Swarm.ControlAvailable {
+		return nil, nil
+	}
+
+	var services []Service
+	if err := d.get(ctx, "/services", nil, &services); err != nil {
+		return nil, fmt.Errorf("ask the daemon for the services: %w", err)
+	}
+
+	return services, nil
+}
+
+// Events lists what happened to images since a moment, as far as the daemon remembers.
+func (d *Daemon) Events(ctx context.Context, since time.Time) ([]Event, error) {
+	query := url.Values{
+		"since": {strconv.FormatInt(since.Unix(), 10)}, "until": {strconv.FormatInt(d.Info.SystemTime.Unix(), 10)},
+		"filters": {`{"type":{"image":true}}`},
+	}
+
+	answer, err := d.do(ctx, http.MethodGet, "/events", query)
+	if err != nil {
+		return nil, fmt.Errorf("ask the daemon what happened: %w", err)
+	}
+
+	// Everything was read before, or the fault is told already.
+	defer answer.Body.Close() //nolint:errcheck // see above
+
+	var events []Event
+
+	decoder := json.NewDecoder(io.LimitReader(answer.Body, answerLimit))
+
+	for {
+		var event Event
+		if err := decoder.Decode(&event); errors.Is(err, io.EOF) {
+			return events, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("read what happened: %w", err)
+		}
+
+		events = append(events, event)
+	}
+}
+
 // Published asks the registry, through the daemon, which image a reference names now.
 func (d *Daemon) Published(ctx context.Context, reference string) (string, error) {
 	var answer struct{ Descriptor Descriptor }
@@ -315,25 +362,39 @@ func (d *Daemon) Tag(ctx context.Context, id, repository, tag string) error {
 	return nil
 }
 
-// RemoveImage takes one name from an image, and removes the image when that was the last one. It leaves its parents. It
-// tells whether an image went, and not only a name.
-func (d *Daemon) RemoveImage(ctx context.Context, reference string) (bool, error) {
-	var steps []struct {
-		Deleted string `json:"Deleted"`
-	}
+// Removed is what the removal of an image did.
+type Removed struct {
+	// Names are the ones that went.
+	Names []string
+	// Image tells whether an image went, and not only names.
+	Image bool
+}
+
+// RemoveImage takes one name from an image, and removes the image when that was the last one. By its ID it removes an image
+// that has no more than one name. It leaves the parents of the image, and refuses when a container uses it.
+func (d *Daemon) RemoveImage(ctx context.Context, reference string) (Removed, error) {
+	var (
+		removed Removed
+		steps   []struct {
+			Untagged string `json:"Untagged"`
+			Deleted  string `json:"Deleted"`
+		}
+	)
 
 	path := "/images/" + escapeReference(reference)
 	if err := d.change(ctx, http.MethodDelete, path, url.Values{"noprune": {"1"}, force: {"0"}}, &steps); err != nil {
-		return false, fmt.Errorf("remove the image %s: %w", reference, err)
+		return removed, fmt.Errorf("remove the image %s: %w", reference, err)
 	}
 
 	for _, step := range steps {
-		if step.Deleted != "" {
-			return true, nil
+		removed.Image = removed.Image || step.Deleted != ""
+
+		if step.Untagged != "" {
+			removed.Names = append(removed.Names, step.Untagged)
 		}
 	}
 
-	return false, nil
+	return removed, nil
 }
 
 // RemoveContainer removes a container that does not run, and leaves its volumes.
@@ -492,7 +553,7 @@ func refusal(answer *http.Response) error {
 		body.Message = "the daemon answers " + answer.Status
 	}
 
-	return &RefusalError{Status: answer.StatusCode, Message: strings.TrimSpace(body.Message)}
+	return &RefusalError{Status: answer.StatusCode, Message: plain.Lines(body.Message)}
 }
 
 // escapeReference keeps the slashes of an image name, which the daemon expects as they are.

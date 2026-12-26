@@ -23,19 +23,19 @@ layerdust
 ```
 Docker 29.10.2, overlayfs in containerd, unix:///var/run/docker.sock
 
-     SIZE  WHAT         COUNT
-   5.1 GB  images          11
-  28.7 kB  containers       3
-  91.1 MB  logs             3
-   229 MB  volumes          2
-   544 MB  build cache     40
-   6.0 GB  together
+           SIZE  WHAT         COUNT
+         5.1 GB  images          11
+        28.7 kB  containers       3
+        91.1 MB  logs             3
+   up to 229 MB  volumes          2
+         544 MB  build cache     40
+   up to 6.0 GB  together
 
-     SIZE  PROJECT             STATE
-   1.0 GB  shop                running
-   448 MB  blog                down
-   3.2 GB  shared by projects
-   707 MB  no project
+           SIZE  PROJECT             STATE
+   up to 1.0 GB  shop                running
+         448 MB  blog                down
+         3.2 GB  shared by projects
+         707 MB  no project
 
 Certainly not needed: 126 MB. To see and remove it: layerdust clean
 ```
@@ -58,7 +58,7 @@ layerdust clean --cache --cache-age 30d
 layerdust clean --pullable
 ```
 
-`--pullable` asks the registries which unused images they still have, exactly as they are here, and takes those. The registries learn the names of these images then. `layerdust help clean` describes every option. A name can also be the first 12 letters of an ID, as `docker` prints it, but not less. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
+`--pullable` asks the registries which unused images they still give under each of their names, exactly as they are here, and takes those. An image stays when its name gives a newer one by now, because a project that is down would start with that. The registries learn the names of these images then. `layerdust help clean` describes every option. A name can also be the first 12 letters of an ID, as `docker` prints it, but not less. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
 
 It finds the daemon the way `docker` does, with `DOCKER_HOST`, contexts and ssh, or takes `--host` and `--context`.
 
@@ -66,12 +66,12 @@ It finds the daemon the way `docker` does, with `DOCKER_HOST`, contexts and ssh,
 
 | Goes with `clean` | Goes only when it is named | Never goes |
 |---|---|---|
-| Images without a name that no container uses, older than a day | Images with a name, also of a project that is down | What a container uses, also a stopped one |
+| Images without a name that no container uses, here for more than a day | Images with a name, also of a project that is down | What a container uses or mounts, also a stopped one |
 | Build cache that was not used for a week | Images pulled by their hash | Containers that run |
 | | Stopped containers | Build cache of a running build |
 | | Volumes, with or without a name | |
 
-Everything is looked at again right before it goes. An image that got a name or a container since the plan stays, and so does a volume whose size changed. Then the exit code is 1 and the message says what stayed.
+Everything is looked at again right before it goes. An image that got a name or a container since the plan stays, and so does a volume whose size changed. A name that moved to a new image stays with that one. Then the exit code is 1 and the message says what stayed.
 
 ### Compared with docker system prune
 
@@ -83,9 +83,10 @@ Everything is looked at again right before it goes. An image that got a name or 
 
 - Docker does not note when an image was last used. The list shows when its last container ran, or `unknown`.
 - Docker does not say which layers the build cache holds. Where it is not certain, a size is a range, or has a `<` in front of it.
+- Docker gives the length of the files in a volume, and on overlay2 also of those in a container. A file with holes, like the disk of a virtual machine or some databases, takes less. So these sizes, and what comes free, say `up to`.
 - On overlay2 Docker counts bytes, and the disk gives whole blocks. With many small files an image takes more: 7 percent on the machine of the example, there 4.0 GB instead of 3.8 GB.
 - Files that the daemon itself has lost track of.
-- An image without a name that was loaded from a file has the age of its making, not of its loading.
+- Since when an image is here. The date in an image is the one of its making, and some builds set it by hand. Newer versions of Docker tell more. Without a certain date an image without a name stays until it is named.
 - Over a network it reads only 1 MB of each log, and says which are longer. `--log-limit 1G` reads more.
 
 ### Docker Desktop

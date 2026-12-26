@@ -56,7 +56,7 @@ func (v *View) explain(entry *Entry) string {
 		}
 	}
 
-	facts.row("size", plain.Size(entry.Size))
+	facts.row("size", takes(entry.Size, entry.UpTo))
 
 	v.whyKind(facts, entry)
 
@@ -72,9 +72,9 @@ func (v *View) explain(entry *Entry) string {
 
 	switch entry.Verdict {
 	case verdict.ByName:
-		facts.row("remove", fmt.Sprintf("layerdust clean --%s %s", entry.Kind, removable(entry)))
+		facts.row("remove", fmt.Sprintf("layerdust clean%s --%s %s", v.Options, entry.Kind, removable(entry)))
 	case verdict.Unneeded:
-		facts.row("remove", "layerdust clean")
+		facts.row("remove", "layerdust clean"+v.Options)
 	case verdict.InUse:
 	}
 
@@ -101,16 +101,11 @@ func (v *View) ago(moment *time.Time) string {
 
 // removable is a name that means this object and nothing else, also when a shell reads it.
 func removable(entry *Entry) string {
-	switch {
-	case entry.Kind == stock.KindVolume, len(entry.Names) == 1:
-		if strings.Trim(entry.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-") == "" {
-			return entry.Name
-		}
-
-		return "'" + strings.ReplaceAll(plain.Text(entry.Name), "'", `'\''`) + "'"
-	default:
-		return plain.ShortID(entry.ID)
+	if entry.Kind == stock.KindVolume || len(entry.Names) == 1 {
+		return plain.Quote(entry.Name)
 	}
+
+	return plain.ShortID(entry.ID)
 }
 
 func (v *View) whyImage(facts *table, entry *Entry) {
@@ -133,8 +128,17 @@ func (v *View) whyImage(facts *table, entry *Entry) {
 		facts.row("named", plain.Ago(image.Tagged, v.Stock.Taken))
 	}
 
-	for _, user := range v.Stock.Users(image.ID) {
-		facts.row("used by", plain.Text(user.Name)+" ("+plain.Text(user.State)+")")
+	for _, user := range v.Stock.Users(image) {
+		how := "used by"
+		if user.Image != image.ID {
+			how = "mounted by"
+		}
+
+		facts.row(how, plain.Text(user.Name)+" ("+plain.Text(user.State)+")")
+	}
+
+	for _, name := range image.Services {
+		facts.row("wanted by", "service "+plain.Text(name))
 	}
 }
 
@@ -210,7 +214,7 @@ func (v *View) whyContainer(facts *table, entry *Entry) {
 		log = "more than " + log
 	}
 
-	facts.row("own layer", plain.Size(container.Size))
+	facts.row("own layer", takes(container.Size, container.Apparent))
 	facts.row("log", log+", "+plain.Text(container.Log.Driver)+" "+limit)
 	facts.row("image", plain.Text(container.ImageName))
 

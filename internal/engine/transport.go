@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/umpty/layerdust/internal/plain"
 )
 
 const (
@@ -181,7 +183,7 @@ func (h *head) line() string {
 	h.lock.Lock()
 	defer h.lock.Unlock()
 
-	text := strings.TrimSpace(string(h.text))
+	text := plain.Lines(string(h.text))
 	if text == "" {
 		return "ended without a message"
 	}

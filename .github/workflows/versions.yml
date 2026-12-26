@@ -28,6 +28,8 @@ jobs:
           - { docker: 29.0.4, store: containerd }
           - { docker: 29.10.2, store: containerd }
           - { docker: 29.10.2, store: overlay2 }
+          - { docker: 29.10.2, store: containerd, compare: "1" }
+          - { docker: 29.10.2, store: overlay2, compare: "1" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -43,8 +45,7 @@ jobs:
           go-version-file: .go-version
           cache: false
       - run: scripts/daemon
-      - run: go test -count=1 -v -run Daemon ./cmd/layerdust
-      - if: ${{ matrix.docker == '29.10.2' }}
-        run: go test -count=1 -v -timeout 18m -run 'RealImages|Budgets' ./cmd/layerdust
+      - run: go test -count=1 -v -timeout 25m -run "$TESTS" ./cmd/layerdust
         env:
-          LAYERDUST_COMPARE: "1"
+          LAYERDUST_COMPARE: ${{ matrix.compare }}
+          TESTS: ${{ matrix.compare && 'RealImages|Budgets' || 'Daemon' }}

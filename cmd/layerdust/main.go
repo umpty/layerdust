@@ -14,6 +14,7 @@ import (
 	"github.com/umpty/layerdust/internal/app"
 	"github.com/umpty/layerdust/internal/command"
 	"github.com/umpty/layerdust/internal/engine"
+	"github.com/umpty/layerdust/internal/plain"
 )
 
 const (
@@ -95,7 +96,7 @@ func work(input *command.Input) int {
 		return stop.code()
 	}
 
-	fmt.Fprintf(os.Stderr, "layerdust: %v\n", err)
+	fmt.Fprintf(os.Stderr, "layerdust: %s\n", plain.Lines(err.Error()))
 
 	if errors.Is(err, app.ErrNobody) {
 		return exitUsage

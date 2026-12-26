@@ -1,6 +1,7 @@
 package plain_test
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -9,17 +10,26 @@ import (
 	"github.com/umpty/layerdust/internal/plain"
 )
 
+const (
+	node  = "node:22"
+	lines = "a\nb"
+)
+
 func TestWritesOutWhatCannotBeSeen(t *testing.T) {
 	t.Parallel()
 
 	for name, want := range map[string]string{
-		"node:22":           "node:22",
+		node:                node,
 		"with space":        "with space",
 		"\u00e9\u6771":      "\u00e9\u6771",
-		"a\nb":              `a\nb`,
+		lines:               `a\nb`,
 		"\x1b[31mred":       `\x1b[31mred`,
 		"left\u202eright":   `left\u202eright`,
 		"zero\u200bwidth":   `zero\u200bwidth`,
+		"filler\u3164":      `filler\u3164`,
+		"half\uffa0":        `half\uffa0`,
+		"choseong\u115f":    `choseong\u115f`,
+		"braille\u2800":     `braille\u2800`,
 		"no\u00a0break":     `no\u00a0break`,
 		"stacked\u0301\xff": `stacked\u0301\ufffd`,
 	} {
@@ -72,7 +82,7 @@ func TestShortensHashes(t *testing.T) {
 	hash := strings.Repeat("0123456789abcdef", 4)
 
 	for name, want := range map[string]string{
-		hash: "0123456789ab", "a@sha256:" + hash: "a@sha256:0123456789ab", "a" + hash: "a" + hash, "a\nb": `a\nb`,
+		hash: "0123456789ab", "a@sha256:" + hash: "a@sha256:0123456789ab", "a" + hash: "a" + hash, lines: `a\nb`,
 	} {
 		if got := plain.Name(name); got != want {
 			t.Errorf("Name(%q) = %q", name, got)
@@ -86,8 +96,46 @@ func TestShortensHashes(t *testing.T) {
 	}
 }
 
+func TestQuotesForAShell(t *testing.T) {
+	t.Parallel()
+
+	for _, word := range []string{"", node, "it's odd", "a b", "$(id)", "a'b\x1bc\"d\\e", "-n", lines} {
+		quoted := plain.Quote(word)
+		if plain.Lines(quoted) != quoted {
+			t.Errorf("Quote(%q) = %q, which is not safe to print", word, quoted)
+		}
+
+		output, err := exec.CommandContext(t.Context(), "bash", "-c", "printf %s "+strings.Replace(quoted, "-n", "'-n'", 1)).Output()
+		if err != nil || string(output) != word {
+			t.Errorf("Quote(%q) = %s gives %q, %v", word, quoted, output, err)
+		}
+	}
+}
+
+func TestCutsLongNames(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("a", 50) + strings.Repeat("b", 50)
+
+	if got, want := plain.Short(long), strings.Repeat("a", 40)+"..."+strings.Repeat("b", 17); got != want {
+		t.Errorf("Short = %s", got)
+	}
+
+	if got := plain.Short(long[:60]); got != long[:60] {
+		t.Errorf("Short = %s", got)
+	}
+}
+
+func TestKeepsTheLinesOfAMessage(t *testing.T) {
+	t.Parallel()
+
+	if got := plain.Lines(" one\r\ntwo\x1b[2J\n"); got != "one\ntwo\\x1b[2J" {
+		t.Errorf("Lines = %q", got)
+	}
+}
+
 func FuzzTextShowsOnlyWhatCanBeSeen(f *testing.F) {
-	f.Add("node:22")
+	f.Add(node)
 	f.Add("a\x1b[2J\u202e\xff\u0301")
 
 	f.Fuzz(func(t *testing.T, name string) {

@@ -61,6 +61,9 @@ type Asset struct {
 	Holders []Key
 	// Doubt is what may keep it as well. Docker does not tell.
 	Doubt []Key
+	// Apparent tells that Size is the length of the files, as the daemon gives it. A file with holes takes less, so nothing
+	// of it is certain.
+	Apparent bool
 	// Maybe tells that part of it is counted elsewhere already, so that it is no more than an upper limit.
 	Maybe bool
 }
@@ -97,6 +100,10 @@ type Image struct {
 	Leftover string
 	// Created is when it was made, which its maker can set to anything.
 	Created time.Time
+	// Arrived is when it surely came to this daemon at the latest, or nothing when no time can be trusted.
+	Arrived time.Time
+	// Services are those of a swarm that ask for it.
+	Services []string
 	// Tagged is when this daemon last gave it a name.
 	Tagged time.Time
 	// Origin is where it came from.
@@ -151,6 +158,28 @@ type Container struct {
 	Log Log
 	// Volumes are the names of the volumes it mounts.
 	Volumes []string
+	// Images are the names or IDs of the images it mounts, as they were given.
+	Images []string
+	// Apparent tells that Size is the length of the files.
+	Apparent bool
+}
+
+// Holds tells whether the container mounts an image. Docker does not always protect an image for that.
+func (c *Container) Holds(image *Image) bool {
+	return slices.ContainsFunc(c.Images, func(given string) bool {
+		return Means(given, image.ID, slices.Concat(image.Names, image.Digests))
+	})
+}
+
+// Means tells whether a name or an ID, as the user of docker gave it, stands for an image with this ID and these names.
+func Means(given, id string, names []string) bool {
+	given = strings.TrimPrefix(given, "sha256:")
+	if given == "" {
+		return false
+	}
+
+	return strings.HasPrefix(strings.TrimPrefix(id, "sha256:"), given) ||
+		slices.ContainsFunc(names, func(name string) bool { return FullName(name) == FullName(given) })
 }
 
 // Running tells whether a program runs in it, or will again by itself.
@@ -207,6 +236,8 @@ type Volume struct {
 	Size int64
 	// Containers are the IDs of those that mount it.
 	Containers []string
+	// Services are those of a swarm that ask for it.
+	Services []string
 	// Claimed is how many containers the daemon says that use it.
 	Claimed int64
 }
@@ -264,7 +295,7 @@ func (s *Stock) Freed(gone map[Key]bool) Range {
 
 		freed.High += asset.Size + asset.More
 
-		if !asset.Maybe && all(asset.Doubt, gone) {
+		if !asset.Maybe && !asset.Apparent && all(asset.Doubt, gone) {
 			freed.Low += asset.Size - asset.Less
 		}
 	}
@@ -293,6 +324,13 @@ func (s *Stock) Total() int64 {
 	}
 
 	return total
+}
+
+// UpTo tells whether a sort of space, or everything when none is given, is no more than an upper limit.
+func (s *Stock) UpTo(part Part) bool {
+	return slices.ContainsFunc(s.Assets, func(asset *Asset) bool {
+		return asset.Apparent && asset.Size > 0 && (part == "" || asset.Part == part)
+	})
 }
 
 // PartSize is what one sort of space takes, each piece counted once.
@@ -382,12 +420,12 @@ func (s *Stock) FindVolumes(name string) []*Volume {
 	return found
 }
 
-// Users returns the containers that use an image.
-func (s *Stock) Users(image string) []*Container {
+// Users returns the containers that run an image or mount it.
+func (s *Stock) Users(image *Image) []*Container {
 	var users []*Container
 
 	for _, container := range s.Containers {
-		if container.Image == image {
+		if container.Image == image.ID || container.Holds(image) {
 			users = append(users, container)
 		}
 	}

@@ -60,9 +60,50 @@ func Text(name string) string {
 	return text.String()
 }
 
+// blank is the Braille pattern without dots, which counts as a symbol and shows nothing.
+const blank = '\u2800'
+
 func visible(letter rune) bool {
-	return letter == ' ' || letter != unicode.ReplacementChar && unicode.IsGraphic(letter) && !unicode.IsSpace(letter) &&
-		!unicode.Is(unicode.Mn, letter) && !unicode.Is(unicode.Me, letter)
+	return letter == ' ' || letter != unicode.ReplacementChar && letter != blank && unicode.IsGraphic(letter) &&
+		!unicode.IsSpace(letter) && !unicode.In(letter, unicode.Mn, unicode.Me, unicode.Other_Default_Ignorable_Code_Point)
+}
+
+// Lines makes a message from outside safe to print and keeps its lines.
+func Lines(message string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(message), "\r\n", "\n"), "\n")
+	for index, line := range lines {
+		lines[index] = Text(line)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// Short is Name for a table: a very long name loses its middle.
+func Short(name string) string {
+	const widest, start, end = 60, 40, 17
+
+	letters := []rune(Name(name))
+	if len(letters) <= widest {
+		return string(letters)
+	}
+
+	return string(letters[:start]) + "..." + string(letters[len(letters)-end:])
+}
+
+// Quote writes a word so that a shell reads it as that word, also when it is not safe to print.
+func Quote(word string) string {
+	if word != "" && strings.Trim(word, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/@-") == "" {
+		return word
+	}
+
+	if Text(word) == word {
+		return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+	}
+
+	quoted := strconv.QuoteToASCII(word)
+	quoted = strings.ReplaceAll(quoted[1:len(quoted)-1], `\"`, `"`)
+
+	return "$'" + strings.ReplaceAll(quoted, "'", `\'`) + "'"
 }
 
 // Size writes a number of bytes in the decimal units that docker uses.

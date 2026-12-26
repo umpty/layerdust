@@ -3,7 +3,11 @@ LAYERDUST_DAEMON ?= $(if $(shell docker version 2> /dev/null),tcp://127.0.0.1:23
 export LAYERDUST_DAEMON
 
 test: daemon
+audit: versions
 
-.PHONY: daemon
+.PHONY: daemon versions
 daemon:
 	scripts/daemon
+
+versions:
+	scripts/versions

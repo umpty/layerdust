@@ -36,7 +36,7 @@ func Shop() *Daemon {
 	daemon := New()
 	now := Now()
 	base := Step("base", 100)
-	old := now.Add(-30 * day)
+	old := now.Add(-30*day - time.Millisecond)
 	compose := func(name string) map[string]string { return map[string]string{"com.docker.compose.project": name} }
 
 	daemon.Images = []*Image{
@@ -53,7 +53,7 @@ func Shop() *Daemon {
 			Labels: compose("blog"), Built: true,
 		},
 		{ID: Hash("lost-image"), Layers: []Layer{base, Step("lost", 25)}, Created: old, Built: true},
-		{ID: Hash("fresh-image"), Layers: []Layer{base, Step("fresh", 5)}, Created: now.Add(-time.Hour), Built: true},
+		{ID: Hash("fresh-image"), Layers: []Layer{base, Step("fresh", 5)}, Created: now.Add(-time.Hour - time.Millisecond), Built: true},
 		{
 			ID: Hash("pinned-image"), Digests: []string{"redis@" + Hash("redis")}, Layers: []Layer{Step("redis", 30)},
 			Created: old, Pulled: true,

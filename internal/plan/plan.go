@@ -54,8 +54,10 @@ type Item struct {
 	OnlyName string
 	// Records are the pieces of build cache.
 	Records []string
-	// Unsized counts the pieces of build cache of which the size is not known.
-	Unsized int
+	// Unsized are the pieces of build cache of which the size is not known.
+	Unsized []string
+	// Pullable tells that it goes because a registry has it.
+	Pullable bool
 }
 
 // Plan is what a run removes, in the order in which it does.
@@ -66,6 +68,8 @@ type Plan struct {
 	Freed stock.Range
 	// Cutoff is the moment since when the build cache was not used.
 	Cutoff time.Time
+	// Options are what the user has to give docker, and this program, to reach the same daemon.
+	Options string
 
 	stock *stock.Stock
 }
@@ -124,7 +128,7 @@ func (m *maker) cache() {
 		m.gone[key] = true
 
 		if record.Unsized {
-			cache.Unsized++
+			cache.Unsized = append(cache.Unsized, record.ID)
 		}
 	}
 
@@ -138,14 +142,14 @@ func (m *maker) named(selection *Selection) error {
 		return err
 	}
 
-	if err := each(selection.Images, m.namedImage); err != nil {
+	if err := m.namedImages(selection.Images); err != nil {
 		return err
 	}
 
 	for _, id := range selection.Pullable {
 		for _, image := range m.stock.FindImages(id) {
 			if !m.gone[stock.Key{Kind: stock.KindImage, ID: image.ID}] {
-				m.image(image)
+				m.image(image).Pullable = true
 			}
 		}
 	}
@@ -186,41 +190,72 @@ func (m *maker) namedContainer(name string) error {
 
 	if !m.gone[key] {
 		m.gone[key] = true
-		m.plan.Items = append(m.plan.Items, &Item{Key: key, Title: found[0].Name, Reason: m.found[key].Reason})
+		m.plan.Items = append(m.plan.Items, &Item{
+			Key: key, Title: found[0].Name, Reason: strings.TrimSuffix(m.found[key].Reason, ", can be started again") + ", what it wrote is lost for good",
+		})
 	}
 
 	return nil
 }
 
-func (m *maker) namedImage(name string) error {
-	found := m.stock.FindImages(name)
-	if err := single("image", name, len(found)); err != nil {
-		return err
-	}
+// namedImages plans the removal of images by their names. An image goes when all its names are given, or its ID.
+func (m *maker) namedImages(names []string) error {
+	given := make(map[*stock.Image][]string)
 
-	image := found[0]
-	key := stock.Key{Kind: stock.KindImage, ID: image.ID}
+	var images []*stock.Image
 
-	if m.gone[key] {
-		return nil
-	}
+	for _, name := range names {
+		found := m.stock.FindImages(name)
+		if err := single("image", name, len(found)); err != nil {
+			return err
+		}
 
-	if given := givenName(image, name); given != "" && len(image.Names) > 1 {
-		m.plan.Items = append(m.plan.Items, &Item{
-			Key: key, Title: given, OnlyName: given,
-			Reason: "only the name goes, the image stays as " + plain.Text(otherName(image, given)),
-		})
+		image := found[0]
+		if !slices.Contains(images, image) {
+			images = append(images, image)
+		}
 
-		return nil
-	}
-
-	for _, user := range m.stock.Users(image.ID) {
-		if !m.gone[stock.Key{Kind: stock.KindContainer, ID: user.ID}] {
-			return fmt.Errorf("the image %s %w: it is %s", plain.Text(image.Title()), errStays, m.found[key].Reason)
+		if known := givenName(image, name); known == "" {
+			given[image] = image.Names
+		} else if !slices.Contains(given[image], known) {
+			given[image] = append(slices.Clone(given[image]), known)
 		}
 	}
 
-	if len(m.stock.Users(image.ID)) == 0 && m.found[key].Verdict == verdict.InUse {
+	for _, image := range images {
+		if err := m.namedImage(image, given[image]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (m *maker) namedImage(image *stock.Image, given []string) error {
+	key := stock.Key{Kind: stock.KindImage, ID: image.ID}
+
+	for _, name := range image.Names {
+		if slices.Contains(given, name) {
+			continue
+		}
+
+		for _, taken := range given {
+			m.plan.Items = append(m.plan.Items, &Item{
+				Key: key, Title: taken, OnlyName: taken, Reason: "only the name goes, the image stays as " + plain.Short(name),
+			})
+		}
+
+		return nil
+	}
+
+	users := m.stock.Users(image)
+	needed := len(users) == 0 && m.found[key].Verdict == verdict.InUse
+
+	for _, user := range users {
+		needed = needed || !m.gone[stock.Key{Kind: stock.KindContainer, ID: user.ID}]
+	}
+
+	if needed {
 		return fmt.Errorf("the image %s %w: %s", plain.Text(image.Title()), errStays, m.found[key].Reason)
 	}
 
@@ -232,16 +267,6 @@ func (m *maker) namedImage(name string) error {
 func givenName(image *stock.Image, name string) string {
 	for _, known := range image.Names {
 		if stock.FullName(known) == stock.FullName(name) {
-			return known
-		}
-	}
-
-	return ""
-}
-
-func otherName(image *stock.Image, name string) string {
-	for _, known := range image.Names {
-		if known != name {
 			return known
 		}
 	}
@@ -288,7 +313,7 @@ func single(kind, name string, count int) error {
 }
 
 // image adds an image, and the steps below it that the classic builder left and nothing else needs.
-func (m *maker) image(image *stock.Image) {
+func (m *maker) image(image *stock.Image) *Item {
 	key := stock.Key{Kind: stock.KindImage, ID: image.ID}
 	item := &Item{
 		Key: key, Title: image.Title(), Reason: m.found[key].Reason, Names: image.Names, Digests: image.Digests,
@@ -300,7 +325,7 @@ func (m *maker) image(image *stock.Image) {
 		below := stock.Key{Kind: stock.KindImage, ID: parent.ID}
 
 		if parent.ID != image.Parent || m.gone[below] || len(parent.Names)+len(parent.Digests) > 0 || parent.Claimed > 0 ||
-			len(m.stock.Users(parent.ID)) > 0 {
+			len(m.stock.Users(parent)) > 0 {
 			continue
 		}
 
@@ -310,9 +335,10 @@ func (m *maker) image(image *stock.Image) {
 			continue
 		}
 
-		m.image(parent)
-		m.plan.Items[len(m.plan.Items)-1].Reason = "a step of " + plain.Text(image.Title())
+		m.image(parent).Reason = "a step of " + plain.Short(image.Title())
 	}
+
+	return item
 }
 
 // order puts each image before the one it was made from, because the daemon refuses the other way.
@@ -361,22 +387,8 @@ func (i *Item) keys() map[stock.Key]bool {
 	return keys
 }
 
-// Without is what comes free when the items for which kept is true stay.
-func (p *Plan) Without(kept func(*Item) bool) stock.Range {
-	gone := make(map[stock.Key]bool)
-
-	for _, item := range p.Items {
-		if kept(item) {
-			continue
-		}
-
-		for key := range item.keys() {
-			gone[key] = true
-		}
-	}
-
-	return p.stock.Freed(gone)
-}
+// docker is how docker is called for the same daemon.
+func (p *Plan) docker() string { return "docker" + p.Options }
 
 // Leftover is the name that an image carries for the moment of its removal.
 func Leftover(id string) string {

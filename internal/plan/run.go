@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/umpty/layerdust/internal/engine"
@@ -13,21 +13,18 @@ import (
 	"github.com/umpty/layerdust/internal/stock"
 )
 
-// finish is how long a removal that has begun may still take after the user stopped the program.
-const finish = 30 * time.Second
-
-// noName is what older daemons list for an image without a name.
-const noName = "<none>:<none>"
-
 var (
-	errMoved     = errors.New("the name went to another image after the plan")
-	errNewer     = errors.New("the name moved to a newer image at this very moment, and that image is gone: make it again")
-	errRenamed   = errors.New("it got or lost a name after the plan")
-	errTaken     = errors.New("a container came to use it after the plan")
-	errStarted   = errors.New("it was started after the plan")
-	errChanged   = errors.New("it changed after the plan")
-	errRemains   = errors.New("the daemon said yes, but it is still there")
-	errUsedAgain = errors.New("came into use after the plan")
+	errMoved   = errors.New("the name went to another image after the plan")
+	errNewer   = errors.New("the name moved to a newer image at this very moment, and that image is gone: make it again")
+	errWent    = errors.New("its other names were gone at this very moment, so the image went with this one")
+	errLost    = errors.New("at this very moment it had got another name, and that went with it")
+	errRenamed = errors.New("it got or lost a name after the plan")
+	errTaken   = errors.New("a container came to use it after the plan")
+	errStarted = errors.New("it was started after the plan")
+	errChanged = errors.New("it changed after the plan")
+	errRemains = errors.New("the daemon said yes, but it is still there")
+	errUsed    = errors.New("came into use after the plan")
+	errAlready = errors.New("it was gone already")
 )
 
 // Result is what became of one item.
@@ -36,6 +33,10 @@ type Result struct {
 	Item *Item
 	// Kept is why it is still there, or nothing.
 	Kept error
+	// Already tells that somebody else removed it first.
+	Already bool
+	// Records are the pieces of build cache that this run removed.
+	Records []string
 }
 
 // Run removes what is planned, one item after another, and tells the result of each. Everything is looked at again right
@@ -48,15 +49,46 @@ func (p *Plan) Run(ctx context.Context, daemon *engine.Daemon, tell func(Result)
 			return fmt.Errorf("stopped: %w", context.Cause(ctx))
 		}
 
-		err := runner.remove(ctx, item)
+		records, err := runner.remove(ctx, item)
 		if err != nil && ctx.Err() != nil {
+			// What a removal left undone is told, also to somebody who stopped it.
+			if !errors.Is(err, context.Canceled) {
+				tell(Result{Item: item, Kept: err, Records: records})
+			}
+
 			return fmt.Errorf("stopped: %w", context.Cause(ctx))
 		}
 
-		tell(Result{Item: item, Kept: err})
+		result := Result{Item: item, Kept: err, Records: records}
+		if errors.Is(err, errAlready) {
+			result.Kept, result.Already = nil, true
+		}
+
+		tell(result)
 	}
 
 	return nil
+}
+
+// Gone is what a run freed: what it removed itself, and not what somebody else did.
+func (p *Plan) Gone(results []Result) (freed stock.Range, unsized int) {
+	gone := make(map[stock.Key]bool)
+
+	for _, result := range results {
+		for _, id := range result.Records {
+			gone[stock.Key{Kind: stock.KindRecord, ID: id}] = true
+
+			if slices.Contains(result.Item.Unsized, id) {
+				unsized++
+			}
+		}
+
+		if result.Kept == nil && !result.Already && result.Item.Key.Kind != stock.KindRecord {
+			maps.Copy(gone, result.Item.keys())
+		}
+	}
+
+	return p.stock.Freed(gone), unsized
 }
 
 type runner struct {
@@ -64,300 +96,117 @@ type runner struct {
 	daemon *engine.Daemon
 }
 
-func (r *runner) remove(ctx context.Context, item *Item) error {
+func (r *runner) remove(ctx context.Context, item *Item) ([]string, error) {
 	switch item.Key.Kind {
 	case stock.KindImage:
 		if item.OnlyName != "" {
-			return r.name(ctx, item)
+			return nil, r.name(ctx, item)
 		}
 
-		return r.image(ctx, item)
+		return nil, r.image(ctx, item)
 	case stock.KindContainer:
-		return r.container(ctx, item)
+		return nil, r.container(ctx, item)
 	case stock.KindVolume:
-		return r.volume(ctx, item)
+		return nil, r.volume(ctx, item)
 	case stock.KindRecord:
 	}
 
 	return r.cache(ctx, item)
 }
 
-func (r *runner) name(ctx context.Context, item *Item) error {
-	now, err := r.daemon.Image(ctx, item.OnlyName, nil)
-	if err != nil {
-		return missingIsGone(err)
-	}
-
-	if now.ID != item.Key.ID {
-		return errMoved
-	}
-
-	if len(tags(&now)) < 2 { //nolint:mnd // the name that goes and one that stays
-		return errRenamed
-	}
-
-	deleted, err := r.daemon.RemoveImage(ctx, item.OnlyName)
-	if deleted {
-		return r.right(ctx, item, item.OnlyName)
-	}
-
-	return missingIsGone(err)
-}
-
-// missingIsGone takes an object that someone else removed meanwhile for removed.
-func missingIsGone(err error) error {
+// already turns the answer that something does not exist into the news that somebody else removed it.
+func already(err error) error {
 	if engine.IsMissing(err) {
-		return nil
+		return errAlready
 	}
 
 	return err
 }
 
-func tags(image *engine.Image) []string {
-	names := make([]string, 0, len(image.RepoTags))
-
-	for _, name := range image.RepoTags {
-		if name != Leftover(image.ID) && name != noName {
-			names = append(names, name)
-		}
-	}
-
-	return names
-}
-
-// image removes an image by its names, one after another. The daemon has no way to say "only when nothing else has come
-// to use it": removing by ID also takes a name that the image got a moment ago. But it removes an image only with its last
-// name, so one with a new name stays, and it refuses to take the last name from an image that a container uses. An image
-// without a name gets one of ours first.
-func (r *runner) image(ctx context.Context, item *Item) error {
-	now, err := r.daemon.Image(ctx, item.Key.ID, nil)
-	if err != nil {
-		return missingIsGone(err)
-	}
-
-	err = r.unchanged(ctx, item, &now)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := patient(ctx)
-	defer cancel()
-
-	names := r.references(&now)
-	if len(names) == 0 {
-		err = r.daemon.Tag(ctx, item.Key.ID, stock.LeftoverRepository, leftoverTag(item.Key.ID))
-		if err != nil {
-			return missingIsGone(err)
-		}
-
-		names = []string{Leftover(item.Key.ID)}
-	}
-
-	taken, err := r.takeNames(ctx, item, names)
-	if err != nil {
-		return errors.Join(err, r.giveBack(ctx, item, taken))
-	}
-
-	return r.gone(ctx, item)
-}
-
-// patient lets a removal that has begun come to its end. When the user stops the program it gets a little more time.
-func patient(ctx context.Context) (context.Context, context.CancelFunc) {
-	steps, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	release := context.AfterFunc(ctx, func() { time.AfterFunc(finish, cancel) })
-
-	return steps, func() {
-		release()
-		cancel()
-	}
-}
-
-// unchanged compares an image with the plan.
-func (r *runner) unchanged(ctx context.Context, item *Item, now *engine.Image) error {
-	for _, name := range tags(now) {
-		if !slices.Contains(item.Names, name) && !slices.Contains(item.Digests, name) {
-			return errRenamed
-		}
-	}
-
-	return r.unused(ctx, item.Key.ID)
-}
-
-// references are the names that hold an image. The store of containerd shows a name with a hash for every image, and only
-// those among the tags are real.
-func (r *runner) references(now *engine.Image) []string {
-	names := slices.DeleteFunc(slices.Clone(now.RepoTags), func(name string) bool { return name == noName })
-	if !r.plan.stock.Containerd {
-		names = append(names, now.RepoDigests...)
-	}
-
-	return names
-}
-
-func (r *runner) takeNames(ctx context.Context, item *Item, names []string) ([]string, error) {
-	var taken []string
-
-	for _, name := range names {
-		now, err := r.daemon.Image(ctx, name, nil)
-		if engine.IsMissing(err) {
-			continue
-		}
-
-		if err != nil {
-			return taken, fmt.Errorf("look at a name: %w", err)
-		}
-
-		if now.ID != item.Key.ID {
-			return taken, errMoved
-		}
-
-		deleted, err := r.daemon.RemoveImage(ctx, name)
-		if err != nil && !engine.IsMissing(err) {
-			return taken, err //nolint:wrapcheck // it says already what was tried
-		}
-
-		if deleted {
-			return taken, r.right(ctx, item, name)
-		}
-
-		taken = append(taken, name)
-	}
-
-	return taken, nil
-}
-
-// right makes sure that the image that went with a name is the planned one. When it is not, the name had moved to that
-// other image in the moment before. The daemon offers no way to prevent this, so it is told.
-func (r *runner) right(ctx context.Context, item *Item, name string) error {
-	_, err := r.daemon.Image(ctx, item.Key.ID, nil)
-	if err == nil {
-		return fmt.Errorf("%s: %w", plain.Text(name), errNewer)
-	}
-
-	return missingIsGone(err)
-}
-
-func (r *runner) gone(ctx context.Context, item *Item) error {
-	after, err := r.daemon.Image(ctx, item.Key.ID, nil)
-	if err != nil {
-		return missingIsGone(err)
-	}
-
-	for _, name := range tags(&after) {
-		if !slices.Contains(item.Names, name) && !slices.Contains(item.Digests, name) {
-			return errRenamed
-		}
-	}
-
-	return errRemains
-}
-
-// giveBack restores the names of an image that stays after all. A name of ours cannot go when it is the last. The next run
-// knows it, and sees the image as one without a name.
-func (r *runner) giveBack(ctx context.Context, item *Item, taken []string) error {
-	for _, name := range taken {
-		if strings.Contains(name, "@") || name == Leftover(item.Key.ID) {
-			continue
-		}
-
-		repository, tag := splitName(name)
-		if err := r.daemon.Tag(ctx, item.Key.ID, repository, tag); err != nil {
-			return fmt.Errorf("give the name %s back: %w", plain.Text(name), err)
-		}
-	}
-
-	return nil
-}
-
-func splitName(name string) (repository, tag string) {
-	for index := len(name) - 1; index >= 0 && name[index] != '/'; index-- {
-		if name[index] == ':' {
-			return name[:index], name[index+1:]
-		}
-	}
-
-	return name, "latest"
-}
-
-func (r *runner) unused(ctx context.Context, id string) error {
-	containers, err := r.daemon.Containers(ctx)
-	if err != nil {
-		return fmt.Errorf("look who uses it: %w", err)
-	}
-
-	for index := range containers {
-		if containers[index].ImageID == id {
-			return errTaken
-		}
-	}
-
-	return nil
-}
-
 func (r *runner) container(ctx context.Context, item *Item) error {
 	now, err := r.daemon.Container(ctx, item.Key.ID)
 	if err != nil {
-		return missingIsGone(err)
+		return already(err)
 	}
 
-	for _, planned := range r.plan.stock.Containers {
-		if planned.ID == item.Key.ID && (now.State.Status != planned.State || !now.State.StartedAt.Equal(planned.Started) ||
-			!now.State.FinishedAt.Equal(planned.Finished)) {
-			return errStarted
-		}
+	if r.moved(item.Key.ID, &now) {
+		return errStarted
 	}
 
-	if err := missingIsGone(r.daemon.RemoveContainer(ctx, item.Key.ID)); err != nil {
-		return err
-	}
+	refused := r.daemon.RemoveContainer(ctx, item.Key.ID)
 
-	if _, err := r.daemon.Container(ctx, item.Key.ID); !engine.IsMissing(err) {
+	_, err = r.daemon.Container(ctx, item.Key.ID)
+
+	switch {
+	case engine.IsMissing(err) && refused != nil:
+		// Two runs at once: the daemon refuses the second while the first one is at it.
+		return errAlready
+	case engine.IsMissing(err):
+		return nil
+	case refused != nil:
+		return refused //nolint:wrapcheck // it says already what was tried
+	default:
 		return errors.Join(errRemains, err)
 	}
+}
 
-	return nil
+// moved tells whether a container ran since the plan.
+func (r *runner) moved(id string, now *engine.Container) bool {
+	return slices.ContainsFunc(r.plan.stock.Containers, func(planned *stock.Container) bool {
+		same := now.State.Status == planned.State && now.State.StartedAt.Equal(planned.Started) &&
+			now.State.FinishedAt.Equal(planned.Finished)
+
+		return planned.ID == id && !same
+	})
 }
 
 func (r *runner) volume(ctx context.Context, item *Item) error {
-	volumes, err := r.daemon.Volumes(ctx)
+	now, err := r.lookAtVolume(ctx, item)
 	if err != nil {
-		return fmt.Errorf("look at the volume again: %w", err)
+		return err
 	}
 
-	place := func(volumes []engine.Volume) int {
-		return slices.IndexFunc(volumes, func(volume engine.Volume) bool { return volume.Name == item.Key.ID })
-	}
-
-	index := place(volumes)
-	if index < 0 {
-		return nil
-	}
-
-	now, planned := &volumes[index], r.plan.stock.FindVolume(item.Key.ID)
+	planned := r.plan.stock.FindVolume(item.Key.ID)
 
 	created, err := time.Parse(time.RFC3339, now.CreatedAt)
 	if err == nil && !created.Equal(planned.Created) || now.UsageData != nil && now.UsageData.Size != planned.Size {
 		return errChanged
 	}
 
-	err = missingIsGone(r.daemon.RemoveVolume(ctx, item.Key.ID))
+	err = r.daemon.RemoveVolume(ctx, item.Key.ID)
 	if err != nil {
+		return already(err)
+	}
+
+	_, err = r.lookAtVolume(ctx, item)
+
+	switch {
+	case errors.Is(err, errAlready):
+		return nil
+	case err != nil:
 		return err
-	}
-
-	volumes, err = r.daemon.Volumes(ctx)
-	if err != nil {
-		return fmt.Errorf("look whether it is gone: %w", err)
-	}
-
-	if place(volumes) >= 0 {
+	default:
 		return errRemains
 	}
-
-	return nil
 }
 
-func (r *runner) cache(ctx context.Context, item *Item) error {
+func (r *runner) lookAtVolume(ctx context.Context, item *Item) (*engine.Volume, error) {
+	volumes, err := r.daemon.Volumes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("look at the volume again: %w", err)
+	}
+
+	for index := range volumes {
+		if volumes[index].Name == item.Key.ID {
+			return &volumes[index], nil
+		}
+	}
+
+	return nil, errAlready
+}
+
+// cache removes the build cache of a plan, and returns the pieces that it removed itself.
+func (r *runner) cache(ctx context.Context, item *Item) ([]string, error) {
 	reach := engine.Unshared
 	if r.plan.stock.Containerd {
 		reach = engine.Everything
@@ -367,27 +216,22 @@ func (r *runner) cache(ctx context.Context, item *Item) error {
 
 	pruned, err := r.daemon.PruneCache(ctx, unused, reach)
 	if err != nil {
-		return err //nolint:wrapcheck // it says already what was tried
+		return nil, err //nolint:wrapcheck // it says already what was tried
 	}
 
-	stays := 0
-
-	for _, id := range item.Records {
-		if !slices.Contains(pruned.CachesDeleted, id) {
-			stays++
-		}
-	}
-
-	if stays == 0 {
-		return nil
+	removed := slices.DeleteFunc(slices.Clone(item.Records), func(id string) bool {
+		return !slices.Contains(pruned.CachesDeleted, id)
+	})
+	if len(removed) == len(item.Records) {
+		return removed, nil
 	}
 
 	usage, err := r.daemon.Usage(ctx)
 	if err != nil {
-		return fmt.Errorf("look whether it is gone: %w", err)
+		return removed, fmt.Errorf("look whether it is gone: %w", err)
 	}
 
-	stays = 0
+	stays := 0
 
 	for index := range usage.Cache {
 		if slices.Contains(item.Records, usage.Cache[index].ID) {
@@ -395,9 +239,12 @@ func (r *runner) cache(ctx context.Context, item *Item) error {
 		}
 	}
 
-	if stays > 0 {
-		return fmt.Errorf("%d of its %s %w", stays, plain.Count(len(item.Records), "piece"), errUsedAgain)
+	switch {
+	case stays > 0:
+		return removed, fmt.Errorf("%d of its %s %w", stays, plain.Count(len(item.Records), "piece"), errUsed)
+	case len(removed) == 0:
+		return nil, errAlready
+	default:
+		return removed, nil
 	}
-
-	return nil
 }

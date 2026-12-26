@@ -18,6 +18,11 @@ import (
 	"github.com/umpty/layerdust/internal/fake"
 )
 
+const (
+	regular   = "regular"
+	fromLocal = "from local "
+)
+
 // session is the program next to a daemon in memory.
 type session struct {
 	t       *testing.T
@@ -105,7 +110,7 @@ func TestShowsWhatTakesTheSpace(t *testing.T) {
 150 MB no project
 Certainly not needed: 37.0 MB. To see and remove it: layerdust clean`, "")
 
-	session.check(`80.0 MB 80.0 MB volume blog_data blog unknown by name no container, its project is down, may hold data
+	session.check(`<80.0 MB <80.0 MB volume blog_data blog unknown by name no container, its project is down, may hold data
 60.0 MB 160 MB image blog-app:latest blog unknown by name no container, built here for blog
 0 B 100 MB image debian:13 - unknown by name no container, known to a registry
 12.0 MB 12.0 MB cache build steps - 30 days ago not needed not used since`, "", "list")
@@ -132,7 +137,7 @@ project blog
 verdict by name: no container, built here for blog
 remove layerdust clean --image blog-app:latest`, "", "why", "blog-app")
 	session.check(`container shop-job-1
-own layer 1.0 MB
+own layer up to 1.0 MB
 image as it was named
 verdict by name: stopped
 remove layerdust clean --container `+short("job-1"), "", "why", "shop-job-1")
@@ -149,8 +154,8 @@ func TestShowsAPlanAndRemovesNothing(t *testing.T) {
 	t.Parallel()
 
 	session := newSession(t)
-	session.check("25.0 MB image "+short("lost-image")+" no name, no container, nothing is made from it\n"+
-		"12.0 MB cache 1 piece not used since\nTogether: 37.0 MB", "", "clean", "--dry-run")
+	session.check("25.0 MB image no name, no container, nothing is made from it "+short("lost-image")+"\n"+
+		"12.0 MB cache not used since 2026-05-13 1 piece\nTogether: 37.0 MB", "", "clean", "--dry-run")
 	session.check(`"frees_at_least":37000000`, "", "clean", "--dry-run", "--json")
 	session.check("Together: 37.0 MB", "", "clean", "--dry-run", "--quiet")
 	session.check("", "the image shop-web:latest cannot go", "clean", "--dry-run", "--image", "shop-web")
@@ -395,8 +400,8 @@ func TestSaysThatALongLogTakesMore(t *testing.T) {
 
 	session := newSession(t)
 	session.fake.Containers[1].Log = []string{strings.Repeat("a", 3000), strings.Repeat("b", 3000)}
-	session.check("> 1.0 MB 1.0 MB container shop-job-1", "", "list", "--log-limit", "4K")
-	session.check("more than 1.0 MB container shop-job-1\nTogether: more than 1.0 MB", "", "clean", "--dry-run", "--container",
+	session.check(">3.1 kB <1.0 MB container shop-job-1", "", "list", "--log-limit", "4K")
+	session.check("more than 3.1 kB container stopped 2 days ago, what it wrote is lost for good shop-job-1\nTogether: more than 3.1 kB", "", "clean", "--dry-run", "--container",
 		"shop-job-1", "--log-limit", "4K")
 	session.check(`"log_partial":true`, "", "why", "shop-job-1", "--json", "--log-limit", "4K")
 	session.check("log more than 3.1 kB, json-file without a limit", "", "why", "shop-job-1", "--log-limit", "4K")
@@ -405,14 +410,14 @@ func TestSaysThatALongLogTakesMore(t *testing.T) {
 func TestTellsHowToTakeTheBuildCacheAlong(t *testing.T) {
 	t.Parallel()
 
-	const regular, root = "regular", "root"
+	const root = "root"
 
 	const note = "Build cache that stays holds layers of these images too. To take it along: "
 
 	session := newSession(t)
 	used := fake.Now().Add(-time.Hour)
 	session.fake.Records = []*fake.Record{
-		{ID: root, Type: regular, Description: "from local ", Shared: true, LastUsedAt: &used},
+		{ID: root, Type: regular, Description: fromLocal, Shared: true, LastUsedAt: &used},
 		{
 			ID: "lost", Parents: []string{root}, Type: regular, Description: "mount / from exec make lost", Shared: true,
 			Size: 25_000_000, LastUsedAt: &used,

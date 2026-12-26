@@ -116,8 +116,9 @@ func example(name Name) string {
 func notes(name Name) string {
 	switch name {
 	case List:
-		return "FREES is what comes free when only that object goes. A < means at most, because Docker does not tell all\n" +
-			"of it, and a > means more, because not all of a log was read.\n" +
+		return "FREES is what comes free when only that object goes. A < means at most: Docker does not tell all of it,\n" +
+			"or gives the length of files, which take less when they have holes. A > means more, because not all of a\n" +
+			"log was read.\n" +
 			"VERDICT is one of:\n" +
 			"  not needed  goes with layerdust clean\n" +
 			"  by name     may be needed, goes only when it is named\n" +
@@ -126,7 +127,7 @@ func notes(name Name) string {
 		return "Without --image, --container, --volume, --pullable or --cache it takes images that have no name, no container and\n" +
 			"no image made from them, and build cache that was not used for a while. With one of these it takes only\n" +
 			"what they name. A volume goes only when it is named. Right before each removal it looks again, and leaves\n" +
-			"what came into use."
+			"what came into use. --pullable asks the registries for each name, and leaves an image whose name gives a newer one."
 	case Overview, Why, Completions, Man, Help, Version:
 	}
 

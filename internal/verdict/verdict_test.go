@@ -9,7 +9,10 @@ import (
 	"github.com/umpty/layerdust/internal/verdict"
 )
 
-const day = 24 * time.Hour
+const (
+	day     = 24 * time.Hour
+	justNow = "no name and no container, but made just now"
+)
 
 func rules() verdict.Rules { return verdict.Rules{ImageAge: day, CacheAge: 7 * day} }
 
@@ -17,7 +20,7 @@ func judge(t *testing.T, daemon *fake.Daemon) map[stock.Key]verdict.Judgement {
 	t.Helper()
 
 	taken, err := stock.Take(t.Context(), daemon.Open(t), stock.Options{
-		LogLimit: 1000, Progress: func(string, int, int) {},
+		LogLimit: 1000, Since: day, Progress: func(string, int, int) {},
 	})
 	if err != nil {
 		t.Fatalf("take stock: %v", err)
@@ -74,16 +77,79 @@ func TestKeepsAnImageOfAStoppedContainer(t *testing.T) {
 func TestDoesNotTrustAMadeUpDate(t *testing.T) {
 	t.Parallel()
 
-	daemon := fake.Shop()
-	daemon.Images = daemon.Images[3:4]
-	daemon.Images[0].Created = time.Unix(0, 0)
-	expect(t, judge(t, daemon), stock.KindImage, fake.Hash("lost-image"), verdict.ByName,
-		"no name and no container, but its date is made up")
+	const unknown = "no name and no container, but since when it is here is unknown"
 
-	daemon.Images[0].Created = fake.Now().Add(-90 * day)
-	daemon.Images[0].Tagged = fake.Now().Add(-time.Minute)
-	expect(t, judge(t, daemon), stock.KindImage, fake.Hash("lost-image"), verdict.ByName,
-		"no name and no container, but made just now")
+	lately := fake.Now().Add(-time.Minute - time.Millisecond)
+	old := fake.Now().Add(-90*day - time.Millisecond)
+
+	for _, test := range []struct {
+		name    string
+		change  func(daemon *fake.Daemon, image *fake.Image)
+		verdict verdict.Verdict
+		why     string
+	}{
+		{"1970", func(_ *fake.Daemon, image *fake.Image) { image.Created = time.Unix(0, 0) }, verdict.ByName, unknown},
+		{"before docker", func(_ *fake.Daemon, image *fake.Image) { image.Created = time.Unix(1, 5) }, verdict.ByName, unknown},
+		{"a round second", func(_ *fake.Daemon, image *fake.Image) {
+			image.Created = old.Truncate(time.Second)
+		}, verdict.ByName, unknown},
+		{"a step below it is newer", func(_ *fake.Daemon, image *fake.Image) { image.Below = lately }, verdict.ByName, unknown},
+		{"a round second and a build", func(_ *fake.Daemon, image *fake.Image) {
+			image.Created, image.BuiltAt = old.Truncate(time.Second), lately
+		}, verdict.ByName, justNow},
+		{"a round second and an old build", func(_ *fake.Daemon, image *fake.Image) {
+			image.Created, image.BuiltAt = old.Truncate(time.Second), old
+		}, verdict.Unneeded, "no name, no container, nothing is made from it"},
+		{
+			"named lately", func(_ *fake.Daemon, image *fake.Image) { image.Tagged = lately }, verdict.ByName,
+			justNow,
+		},
+		{"loaded lately", func(daemon *fake.Daemon, image *fake.Image) {
+			daemon.Events = []*fake.Event{{Action: "load", ID: image.ID, When: lately}}
+		}, verdict.ByName, justNow},
+		{"lost its name lately", func(daemon *fake.Daemon, image *fake.Image) {
+			daemon.Events = []*fake.Event{{Action: "untag", ID: image.ID, When: lately}}
+		}, verdict.Unneeded, "no name, no container, nothing is made from it"},
+	} {
+		daemon := fake.Shop()
+		image := daemon.Images[3]
+		daemon.Images = []*fake.Image{image}
+		image.Created = old
+		test.change(daemon, image)
+
+		if got := judge(t, daemon)[stock.Key{Kind: stock.KindImage, ID: image.ID}]; got.Verdict != test.verdict || got.Reason != test.why {
+			t.Errorf("%s: %s, %q, want %s, %q", test.name, got.Verdict, got.Reason, test.verdict, test.why)
+		}
+	}
+}
+
+func TestKeepsAnImageThatAContainerMounts(t *testing.T) {
+	t.Parallel()
+
+	for _, given := range []string{fake.Hash("lost-image"), fake.Hash("lost-image")[7:19]} {
+		daemon := fake.Shop()
+		daemon.Containers[0].Images = []string{given}
+		expect(t, judge(t, daemon), stock.KindImage, fake.Hash("lost-image"), verdict.InUse, "used by shop-web-1")
+	}
+
+	daemon := fake.Shop()
+	daemon.Containers[0].Images = []string{"blog-app"}
+	expect(t, judge(t, daemon), stock.KindImage, fake.Hash("blog-image"), verdict.InUse, "used by shop-web-1")
+}
+
+func TestNamesTheServiceThatWantsSomething(t *testing.T) {
+	t.Parallel()
+
+	daemon := fake.Shop()
+	daemon.Services = []*fake.Service{
+		{Name: "idle", Image: "debian:13@" + fake.Hash("debian"), Volume: "blog_data"},
+		{Name: "other", Image: "redis:7@" + fake.Hash("redis")},
+	}
+	found := judge(t, daemon)
+
+	expect(t, found, stock.KindImage, fake.Hash("base-image"), verdict.ByName, "no container, but wanted by the service idle")
+	expect(t, found, stock.KindImage, fake.Hash("pinned-image"), verdict.ByName, "no container, but wanted by the service other")
+	expect(t, found, stock.KindVolume, "blog_data", verdict.ByName, "no container, but wanted by the service idle")
 }
 
 func TestKeepsStepsBelowANeededImage(t *testing.T) {

@@ -27,6 +27,8 @@ type Entry struct {
 	Projects []string `json:"projects,omitempty"`
 	// Size is what it takes, with what it shares.
 	Size int64 `json:"size"`
+	// UpTo tells that Size is an upper limit, because the daemon gives the length of files.
+	UpTo bool `json:"up_to,omitempty"`
 	// FreesAtLeast is what surely comes free when only this goes.
 	FreesAtLeast int64 `json:"frees_at_least"`
 	// FreesAtMost is what comes free at most when only this goes.
@@ -101,15 +103,16 @@ func (v *View) images() []*Entry {
 		entry.Projects = image.Projects
 		entry.Created = when(image.Created)
 
-		for _, user := range v.Stock.Users(image.ID) {
+		for _, user := range v.Stock.Users(image) {
 			if used := user.LastUsed(v.Stock.Taken); entry.LastUsed == nil || used.After(*entry.LastUsed) {
 				entry.LastUsed = when(used)
 			}
 		}
 
-		if pullable, asked := v.Registry[image.ID]; asked {
+		if answer, asked := v.Registry[image.ID]; asked {
+			pullable := answer == plan.Same
 			entry.Pullable = &pullable
-			entry.Reason += map[bool]string{true: ", can be pulled again", false: ", cannot be pulled again"}[pullable]
+			entry.Reason += ", " + string(answer)
 		}
 
 		entries = append(entries, entry)
@@ -129,6 +132,7 @@ func (v *View) containers() []*Entry {
 		entry.LogSize = container.Log.Size
 		entry.LogUnlimited = !container.Log.Limited
 		entry.LogPartial = container.Log.Open()
+		entry.UpTo = container.Apparent
 
 		if container.Project != "" {
 			entry.Projects = []string{container.Project}
@@ -149,6 +153,7 @@ func (v *View) volumes() []*Entry {
 
 	for _, volume := range v.Stock.Volumes {
 		entry := v.entry(stock.Key{Kind: stock.KindVolume, ID: volume.Name}, volume.Name, volume.Size)
+		entry.UpTo = volume.Size > 0
 		entry.Created = when(volume.Created)
 
 		if volume.Project != "" {
@@ -238,13 +243,13 @@ func (v *View) List(entries []*Entry) string {
 	rows.row("    FREES", "     SIZE", "KIND", "NAME", "PROJECT", "LAST USED", "VERDICT", "WHY")
 
 	for _, entry := range entries {
-		frees := size(entry.FreesAtMost)
+		frees := size("", entry.FreesAtMost)
 		if entry.FreesAtLeast < entry.FreesAtMost && plain.Size(entry.FreesAtLeast) != plain.Size(entry.FreesAtMost) {
-			frees = "<" + size(entry.FreesAtMost)[1:]
+			frees = size("<", entry.FreesAtMost)
 		}
 
 		if entry.LogPartial {
-			frees = ">" + size(entry.FreesAtLeast)[1:]
+			frees = size(">", entry.FreesAtLeast)
 		}
 
 		used := unknown
@@ -254,12 +259,17 @@ func (v *View) List(entries []*Entry) string {
 			used = "never"
 		}
 
-		name := plain.Name(entry.Name)
+		takes := size("", entry.Size)
+		if entry.UpTo {
+			takes = size("<", entry.Size)
+		}
+
+		name := plain.Short(entry.Name)
 		if len(entry.Names) > 1 {
 			name += " +" + strings.TrimSpace(count(len(entry.Names)-1))
 		}
 
-		rows.row(frees, size(entry.Size), string(entry.Kind), name, project(entry.Projects), used, string(entry.Verdict),
+		rows.row(frees, takes, string(entry.Kind), name, project(entry.Projects), used, string(entry.Verdict),
 			entry.Reason)
 	}
 
@@ -271,45 +281,41 @@ func project(names []string) string {
 	case 0:
 		return "-"
 	case 1:
-		return plain.Text(names[0])
+		return plain.Short(names[0])
 	default:
-		return plain.Text(names[0]) + " and others"
+		return plain.Short(names[0]) + " and others"
 	}
 }
 
 // Plan writes what a run would remove.
-func (v *View) Plan(planned *plan.Plan) string {
-	if len(planned.Items) == 0 {
+func (v *View) Plan(wanted *plan.Plan) string {
+	if len(wanted.Items) == 0 {
 		return v.Head() + "\nNothing to remove.\n"
 	}
 
+	// The names are the last column, because here they are never cut.
 	rows := newTable()
-	rows.row("                 FREES", "KIND", "NAME", "WHY")
+	rows.row("                 FREES", "KIND", "WHY", "NAME")
 
-	for _, item := range planned.Items {
+	for _, item := range wanted.Items {
 		name := plain.Text(item.Title)
 		if item.Key.Kind == stock.KindRecord {
 			name = plain.Count(len(item.Records), "piece")
 		}
 
-		rows.row(fmt.Sprintf("%22s", v.more(item)+Span(planned.Alone(item))), string(item.Key.Kind), name, item.Reason)
+		rows.row(fmt.Sprintf("%22s", v.frees(wanted.Alone(item), []*plan.Item{item})), string(item.Key.Kind), item.Reason, name)
 
 		for _, other := range item.Names {
 			if other != item.Title && item.OnlyName == "" {
-				rows.row("", "", plain.Text(other), "its other name")
+				rows.row("", "", "its other name", plain.Text(other))
 			}
 		}
 	}
 
-	more := ""
-	for _, item := range planned.Items {
-		more = cmp.Or(more, v.more(item))
-	}
-
-	text := v.Head() + "\n" + rows.String() + "\nTogether: " + more + Span(planned.Freed) + unsized(planned) + "\n"
-	if v.stays(planned) {
+	text := v.Head() + "\n" + rows.String() + "\nTogether: " + v.frees(wanted.Freed, wanted.Items) + unsized(planned(wanted)) + "\n"
+	if v.stays(wanted) {
 		along := "--cache --cache-age 0"
-		if planned == v.Unneeded {
+		if wanted == v.Unneeded {
 			along = "--cache-age 0"
 		}
 
@@ -319,15 +325,34 @@ func (v *View) Plan(planned *plan.Plan) string {
 	return text
 }
 
-// more is what to put before the size of a container whose log is longer than what was read of it.
-func (v *View) more(item *plan.Item) string {
-	for _, container := range v.Stock.Containers {
-		if item.Key.Kind == stock.KindContainer && container.ID == item.Key.ID && container.Log.Open() {
-			return "more than "
+// Result writes what a run removed itself.
+func (v *View) Result(wanted *plan.Plan, results []plan.Result) string {
+	freed, unknown := wanted.Gone(results)
+	items := make([]*plan.Item, 0, len(results))
+
+	for _, result := range results {
+		if result.Kept == nil && !result.Already {
+			items = append(items, result.Item)
 		}
 	}
 
-	return ""
+	return "Came free on the disk of the daemon: " + v.frees(freed, items) + unsized(unknown) + "\n"
+}
+
+// frees writes what items free. A log that is longer than what was read of it leaves no upper limit.
+func (v *View) frees(amount stock.Range, items []*plan.Item) string {
+	if slices.ContainsFunc(items, v.open) {
+		return "more than " + plain.Size(amount.Low)
+	}
+
+	return Span(amount)
+}
+
+// open tells whether an item is a container whose log is longer than what was read of it.
+func (v *View) open(item *plan.Item) bool {
+	return slices.ContainsFunc(v.Stock.Containers, func(container *stock.Container) bool {
+		return item.Key == stock.Key{Kind: stock.KindContainer, ID: container.ID} && container.Log.Open()
+	})
 }
 
 // stays tells whether layers of the planned images stay on the disk, because of build cache outside the plan.

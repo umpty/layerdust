@@ -177,7 +177,7 @@ func options() []option {
 			more(func(input *Input) *[]string { return &input.Volumes }),
 		},
 		{
-			"pullable", "", "", "remove the unused images that their registry still has instead",
+			"pullable", "", "", "remove the unused images that their registry still gives under the same names instead",
 			[]Name{Clean},
 			on(func(input *Input) *bool { return &input.Pullable }),
 		},

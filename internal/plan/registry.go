@@ -11,74 +11,62 @@ import (
 	"github.com/umpty/layerdust/internal/stock"
 )
 
-// Pullable tells whether a registry gives back exactly this image, and still knows each of its names. The daemon asks,
-// without the password of the user, so a private image counts as one that cannot be pulled.
-func Pullable(ctx context.Context, daemon *engine.Daemon, image *stock.Image) (bool, error) {
+// Answer is what the registries say about an image.
+type Answer string
+
+const (
+	// Same means that each name of the image gives exactly this image.
+	Same Answer = "can be pulled again"
+	// Newer means that a name gives another image by now, so that a project would start with that one.
+	Newer Answer = "its name gives another image now"
+	// Nowhere means that a registry does not have the image, or does not tell without a password.
+	Nowhere Answer = "cannot be pulled again"
+	// Here means that the image was made here, so that nobody is asked.
+	Here Answer = "exists only here"
+)
+
+var errPull = errors.New("the registry was asked again")
+
+// refusal is why an image must not go because it can be pulled, or nothing when it can.
+func (a Answer) refusal() error {
+	if a == Same {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s", errPull, a)
+}
+
+// AskRegistry asks the registries whether they give back this image under each of its names. An older image under a name
+// that has moved on does not count, also when it is still there under its hash: whoever needs it asks for the name. The
+// daemon asks, without the password of the user, so a private image counts as one that cannot be pulled.
+func AskRegistry(ctx context.Context, daemon *engine.Daemon, image *stock.Image) (Answer, error) {
 	if image.Origin == stock.Built || image.Leftover != "" || len(image.Digests) == 0 {
-		return false, nil
+		return Here, nil
 	}
 
-	repositories, err := underName(ctx, daemon, image)
-	if err != nil || repositories == nil {
-		return false, err
+	names := image.Names
+	if len(names) == 0 {
+		names = image.Digests
 	}
 
-	if err := underHash(ctx, daemon, image, repositories); err != nil {
-		return false, err
-	}
-
-	for _, found := range repositories {
-		if !found {
-			return false, nil
-		}
-	}
-
-	return true, nil
-}
-
-// underName looks for an image under each of its names. It returns for each repository whether it was there, or nothing
-// when a name is not known any more.
-func underName(ctx context.Context, daemon *engine.Daemon, image *stock.Image) (map[string]bool, error) {
-	repositories := make(map[string]bool)
-
-	for _, name := range image.Names {
-		digest, err := published(ctx, daemon, name)
-		if err != nil || digest == "" {
-			return nil, err
-		}
-
-		repositories[repository(name)] = repositories[repository(name)] || known(image, name, digest)
-	}
-
-	if len(image.Names) == 0 {
-		repositories[repository(image.Digests[0])] = false
-	}
-
-	return repositories, nil
-}
-
-// underHash looks for an image under its hash where its name has moved on to a newer one.
-func underHash(ctx context.Context, daemon *engine.Daemon, image *stock.Image, repositories map[string]bool) error {
-	for _, name := range image.Digests {
-		if found, needed := repositories[repository(name)]; !needed || found {
-			continue
-		}
-
+	for _, name := range names {
 		digest, err := published(ctx, daemon, name)
 		if err != nil {
-			return err
+			return Nowhere, err
 		}
 
-		repositories[repository(name)] = known(image, name, digest)
+		if digest == "" {
+			return Nowhere, nil
+		}
+
+		if !slices.ContainsFunc(image.Digests, func(own string) bool {
+			return strings.HasSuffix(own, "@"+digest)
+		}) {
+			return Newer, nil
+		}
 	}
 
-	return nil
-}
-
-func known(image *stock.Image, name, digest string) bool {
-	return digest != "" && slices.ContainsFunc(image.Digests, func(own string) bool {
-		return repository(own) == repository(name) && strings.HasSuffix(own, "@"+digest)
-	})
+	return Same, nil
 }
 
 // published returns the hash that a registry has for a name, or nothing when it does not have the name.
@@ -99,9 +87,7 @@ func published(ctx context.Context, daemon *engine.Daemon, name string) (string,
 // repository is the name of an image without its tag or hash, completed the way docker does.
 func repository(name string) string {
 	name, _, _ = strings.Cut(stock.FullName(name), "@")
-	if colon := strings.LastIndexByte(name, ':'); colon > strings.LastIndexByte(name, '/') {
-		name = name[:colon]
-	}
+	name, _ = splitName(name)
 
 	return name
 }

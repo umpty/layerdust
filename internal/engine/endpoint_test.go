@@ -63,9 +63,9 @@ func TestFindsTheDaemonThatDockerWouldUse(t *testing.T) {
 	}{
 		{"nothing is set", "", "", nil, standard},
 		{"an option", plainHost, "", map[string]string{hostVariable: otherHost}, plainHost},
-		{"a context as an option", "", far, map[string]string{hostVariable: otherHost}, "ssh://far.example"},
+		{"a context as an option", "", far, map[string]string{hostVariable: otherHost}, "ssh://me@far.example"},
 		{"the host from outside", "", "", map[string]string{hostVariable: "tcp://b", contextVariable: far}, "tcp://b:2375"},
-		{"the context from outside", "", "", map[string]string{contextVariable: far, configVariable: chosen}, "ssh://far.example"},
+		{"the context from outside", "", "", map[string]string{contextVariable: far, configVariable: chosen}, "ssh://me@far.example"},
 		{"the context that was chosen", "", "", map[string]string{configVariable: chosen}, "unix:///run/near.sock"},
 		{"the default context", "", defaultName, map[string]string{configVariable: chosen}, standard},
 		{"the default context with a host", "", defaultName, map[string]string{hostVariable: otherHost}, otherHost},
@@ -73,7 +73,7 @@ func TestFindsTheDaemonThatDockerWouldUse(t *testing.T) {
 		{"a password in a host", "tcp://me:hunter2@a:1", "", nil, plainHost},
 		{"a secure host", "https://a", "", nil, "https://a:443"},
 		{"a plain host", "http://a/below", "", nil, "http://a:80/below"},
-		{"a host with ssh", "ssh://me@a:22", "", nil, "ssh://a:22"},
+		{"a host with ssh", "ssh://me@a:22", "", nil, "ssh://me@a:22"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
