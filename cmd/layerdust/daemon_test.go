@@ -72,8 +72,8 @@ var oneAtATime sync.Mutex
 // lab is a daemon that exists for these tests only.
 type lab struct {
 	t       *testing.T
+	rest    int64
 	base    string
-	empties int64
 	address string
 	binary  string
 	home    string
