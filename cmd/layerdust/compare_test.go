@@ -64,16 +64,16 @@ func TestDaemonWithRealImages(t *testing.T) {
 		t.Errorf("counted %d together, and the disk holds %d", total, disk)
 	}
 
-	lab.within(12, "clean", "--image-age", "0")
-	lab.within(12, "clean", "--image", "blog-app", "--volume", "blog_uploads")
-	lab.within(12, "clean", "--container", "talker")
-	lab.within(12, "clean", "--image", slim)
-	lab.within(12, "clean", "--cache", "--cache-age", "0")
+	lab.within("clean", "--image-age", "0")
+	lab.within("clean", "--image", "blog-app", "--volume", "blog_uploads")
+	lab.within("clean", "--container", "talker")
+	lab.within("clean", "--image", slim)
+	lab.within("clean", "--cache", "--cache-age", "0")
 }
 
 // within compares a promise with what came free. Many small files take more than they say, because each takes whole
 // blocks and overlay2 does not count those.
-func (l *lab) within(percent int64, arguments ...string) {
+func (l *lab) within(arguments ...string) {
 	l.t.Helper()
 
 	promised := l.ask(append(arguments, "--dry-run")...)
@@ -83,7 +83,7 @@ func (l *lab) within(percent int64, arguments ...string) {
 	l.t.Logf("%-55s promised %d to %d and %d layers, freed %d", strings.Join(arguments, " "), promised.Low, promised.High,
 		promised.Unknown, freed)
 
-	const slack = 1_000_000
+	const slack, percent = 1_000_000, 12
 
 	most := promised.High + promised.High*percent/100 + slack
 	if promised.Low != done.Low || freed < promised.Low-slack-promised.Low/50 || freed > most && promised.Unknown == 0 {
