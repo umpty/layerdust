@@ -58,7 +58,7 @@ layerdust clean --cache --cache-age 30d
 layerdust clean --pullable
 ```
 
-`--pullable` asks the registries which unused images they still have, exactly as they are here, and takes those. `layerdust help clean` describes every option. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
+`--pullable` asks the registries which unused images they still have, exactly as they are here, and takes those. The registries learn the names of these images then. `layerdust help clean` describes every option. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
 
 It finds the daemon the way `docker` does, with `DOCKER_HOST`, contexts and ssh, or takes `--host` and `--context`.
 
@@ -85,6 +85,8 @@ Everything is looked at again right before it goes. An image that got a name or 
 - Docker does not say which layers the build cache holds. Where it is not certain, a size is a range, or has a `<` in front of it.
 - On overlay2 Docker counts bytes, and the disk gives whole blocks. With many small files an image takes more: 7 percent on the machine of the example, there 4.0 GB instead of 3.8 GB.
 - Files that the daemon itself has lost track of.
+- An image without a name that was loaded from a file has the age of its making, not of its loading.
+- Over a network it reads only 1 MB of each log, and says which are longer. `--log-limit 1G` reads more.
 
 ### Docker Desktop
 

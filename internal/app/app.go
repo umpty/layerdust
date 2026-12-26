@@ -21,7 +21,11 @@ import (
 	"github.com/umpty/layerdust/internal/verdict"
 )
 
-const asks = 4
+const (
+	asks      = 4
+	nearLimit = 64_000_000
+	farLimit  = 1_000_000
+)
 
 var (
 	// ErrNobody says that a question cannot be answered.
@@ -89,10 +93,18 @@ func prepare(ctx context.Context, input *command.Input, around *Surroundings) (*
 		return nil, err //nolint:wrapcheck // it names the daemon already
 	}
 
+	limit := input.LogLimit
+	if limit == command.NoLimitGiven {
+		limit = nearLimit
+		if endpoint.Far() {
+			limit = farLimit
+		}
+	}
+
 	progress := newProgress(around)
 
 	taken, err := stock.Take(ctx, daemon, stock.Options{
-		LogLimit: input.LogLimit, Progress: progress.step,
+		LogLimit: limit, Progress: progress.step,
 	})
 
 	progress.end()

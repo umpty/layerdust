@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/umpty/layerdust/internal/plain"
@@ -127,18 +128,22 @@ func (j *judge) volume(volume *stock.Volume) Judgement {
 		return Judgement{InUse, "mounted by a container"}
 	}
 
-	reason := "no container, may hold data"
+	return Judgement{ByName, "no container, " + j.content(volume)}
+}
 
+func (j *judge) content(volume *stock.Volume) string {
 	switch {
 	case volume.Elsewhere:
-		reason = "no container, its data is elsewhere"
+		return "its data is elsewhere"
+	case strings.HasPrefix(volume.Name, "buildx_buildkit_"):
+		return "the cache of another builder"
 	case volume.Anonymous:
-		reason = "anonymous, no container, may hold data"
+		return "anonymous, may hold data"
 	case volume.Project != "" && !j.running[volume.Project]:
-		reason = "of a project that is down, may hold data"
+		return "its project is down, may hold data"
+	default:
+		return "may hold data"
 	}
-
-	return Judgement{ByName, reason}
 }
 
 // image judges the images made from this one first, because it cannot go before them.

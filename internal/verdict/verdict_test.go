@@ -49,8 +49,8 @@ func TestTakesOnlyWhatIsCertainlyNotNeeded(t *testing.T) {
 	expect(t, found, container, fake.Hash("web-1")[7:], verdict.InUse, "running")
 	expect(t, found, container, fake.Hash("job-1")[7:], verdict.ByName, "stopped 2 days ago, can be started again")
 	expect(t, found, volume, "shop_data", verdict.InUse, "mounted by shop-web-1")
-	expect(t, found, volume, "blog_data", verdict.ByName, "of a project that is down, may hold data")
-	expect(t, found, volume, fake.Hash("nameless")[7:], verdict.ByName, "anonymous, no container, may hold data")
+	expect(t, found, volume, "blog_data", verdict.ByName, "no container, its project is down, may hold data")
+	expect(t, found, volume, fake.Hash("nameless")[7:], verdict.ByName, "no container, anonymous, may hold data")
 	expect(t, found, record, "stale", verdict.Unneeded, "not used since 2026-05-13")
 	expect(t, found, record, "root", verdict.ByName, "an image has it too")
 	expect(t, found, record, "mount", verdict.ByName, "used just now")
@@ -128,9 +128,11 @@ func TestShowsNamesWithoutDeceit(t *testing.T) {
 	daemon := fake.Shop()
 	daemon.Containers[0].Name = "a\x1b[2K\u202eb"
 	daemon.Volumes[2] = &fake.Volume{Name: "v", Driver: "other"}
+	daemon.Volumes = append(daemon.Volumes, &fake.Volume{Name: "buildx_buildkit_multi0_state"})
 
 	found := judge(t, daemon)
 	expect(t, found, stock.KindVolume, "shop_data", verdict.InUse, `mounted by a\x1b[2K\u202eb`)
+	expect(t, found, stock.KindVolume, "buildx_buildkit_multi0_state", verdict.ByName, "no container, the cache of another builder")
 	expect(t, found, stock.KindVolume, "v", verdict.ByName, "no container, its data is elsewhere")
 }
 

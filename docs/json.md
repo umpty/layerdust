@@ -35,6 +35,7 @@
 | `size` | What it takes, with what it shares |
 | `frees_at_least`, `frees_at_most` | What comes free when only this goes |
 | `log_size` | Optional. The part of `size` that is the log of a container |
+| `log_partial` | Optional. The log takes more than `log_size`, because not all of it was read |
 | `log_unlimited` | Optional. The log grows without a limit |
 | `count` | Optional. The number of pieces in a group of build cache |
 | `created` | Optional. When it was made |

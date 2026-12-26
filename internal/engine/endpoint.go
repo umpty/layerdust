@@ -55,6 +55,9 @@ type Endpoint struct {
 	secure   *tls.Config
 }
 
+// Far tells whether the daemon is reached over a network, where reading a lot takes long.
+func (e Endpoint) Far() bool { return e.location.Scheme != schemeUnix }
+
 type contextFile struct {
 	Endpoints map[string]contextEndpoint `json:"Endpoints"`
 }

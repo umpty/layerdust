@@ -198,7 +198,7 @@ func (l *lab) runAt(address string, arguments ...string) (stdout, stderr string,
 func (l *lab) ask(arguments ...string) answer {
 	l.t.Helper()
 
-	stdout, stderr, code := l.run(append(arguments, "--json")...)
+	stdout, stderr, code := l.run(append(arguments, "--json", "--log-limit", "64M")...)
 	if code != 0 {
 		l.t.Fatalf("layerdust %s: exit code %d\n%s%s", strings.Join(arguments, " "), code, stderr, stdout)
 	}
