@@ -431,7 +431,7 @@ func TestLeavesBuildCacheThatWasUsedAgain(t *testing.T) {
 	now := fake.Now()
 	scene.fake.Records[1].LastUsedAt = &now
 
-	if kept := scene.run(planned); !strings.Contains(kept, "1 of its 1 pieces were used after the plan") {
+	if kept := scene.run(planned); !strings.Contains(kept, "1 of its 1 piece came into use after the plan") {
 		t.Errorf("kept = %q", kept)
 	}
 }

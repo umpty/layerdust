@@ -23,7 +23,7 @@ var (
 	errStarted   = errors.New("it was started after the plan")
 	errChanged   = errors.New("it changed after the plan")
 	errRemains   = errors.New("the daemon said yes, but it is still there")
-	errUsedAgain = errors.New("pieces were used after the plan")
+	errUsedAgain = errors.New("came into use after the plan")
 )
 
 // Result is what became of one item.
@@ -361,7 +361,7 @@ func (r *runner) cache(ctx context.Context, item *Item) error {
 	}
 
 	if stays > 0 {
-		return fmt.Errorf("%d of its %d %w", stays, len(item.Records), errUsedAgain)
+		return fmt.Errorf("%d of its %s %w", stays, plain.Count(len(item.Records), "piece"), errUsedAgain)
 	}
 
 	return nil

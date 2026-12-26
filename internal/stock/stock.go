@@ -218,7 +218,7 @@ type Record struct {
 	InUse bool
 	// Shared tells whether an image has the same layer.
 	Shared bool
-	// Unsized tells that it holds a layer of which the daemon does not tell the size.
+	// Unsized tells that it holds a layer of which the daemon does not tell the whole size.
 	Unsized bool
 	// Size is what the daemon says it takes.
 	Size int64

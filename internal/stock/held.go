@@ -35,7 +35,7 @@ func newRecords(usage []engine.CacheRecord, containerd bool) []*record {
 	for index := range usage {
 		entry := newRecord(&usage[index])
 		entry.apart = containerd
-		entry.Unsized = entry.base && !containerd && !entry.Shared && entry.Size == 0
+		entry.Unsized = entry.base && !entry.Shared && (containerd || entry.Size == 0)
 		records = append(records, entry)
 		byID[entry.ID] = entry
 	}

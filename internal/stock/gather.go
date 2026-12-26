@@ -40,6 +40,7 @@ type gatherer struct {
 	stock   *Stock
 	layers  map[string]*layer
 	shared  map[string]int64
+	foreign map[string]int
 	lock    sync.Mutex
 }
 
@@ -51,6 +52,7 @@ func Take(ctx context.Context, daemon *engine.Daemon, options Options) (*Stock, 
 		stock:   &Stock{Taken: daemon.Info.SystemTime, Began: time.Now(), Containerd: daemon.Info.Containerd()},
 		layers:  make(map[string]*layer),
 		shared:  make(map[string]int64),
+		foreign: make(map[string]int),
 	}
 
 	options.Progress("disk usage", 0, 0)
@@ -500,7 +502,8 @@ func (g *gatherer) others(ctx context.Context) error {
 	}
 
 	if unsized > 0 {
-		g.skipf("%d layers of images that are gone, which the build cache holds and for which Docker gives no size", unsized)
+		g.skipf("%s of images that are gone, which the build cache holds and for which Docker gives no full size",
+			plain.Count(unsized, "layer"))
 	}
 
 	plugins, err := g.daemon.Plugins(ctx)
@@ -509,7 +512,7 @@ func (g *gatherer) others(ctx context.Context) error {
 	}
 
 	if plugins > 0 {
-		g.skipf("the files of %d plugins", plugins)
+		g.skipf("the files of %s", plain.Count(plugins, "plugin"))
 	}
 
 	return nil

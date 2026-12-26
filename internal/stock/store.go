@@ -82,8 +82,15 @@ func (g *gatherer) remains() {
 	}
 
 	for _, image := range g.stock.Images {
-		if rest := image.Size - known[image.ID]; rest > 0 && known[image.ID] == 0 {
-			g.stock.Assets = append(g.stock.Assets, &Asset{Part: PartImages, Size: rest, Holders: []Key{{KindImage, image.ID}}})
+		const negligible = 100
+
+		rest := &Asset{Part: PartImages, Size: image.Size - known[image.ID], Holders: []Key{{KindImage, image.ID}}}
+		if known[image.ID] > 0 && g.foreign[image.ID] == 0 {
+			rest.Less = rest.Size
+		}
+
+		if rest.Size > image.Size/negligible {
+			g.stock.Assets = append(g.stock.Assets, rest)
 		}
 
 		if image.Unread != "" {

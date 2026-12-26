@@ -282,7 +282,7 @@ func (v *View) Plan(planned *plan.Plan) string {
 	for _, item := range planned.Items {
 		name := plain.Text(item.Title)
 		if item.Key.Kind == stock.KindRecord {
-			name = strings.TrimSpace(count(len(item.Records))) + " pieces"
+			name = plain.Count(len(item.Records), "piece")
 		}
 
 		rows.row(fmt.Sprintf("%22s", Span(planned.Alone(item))), string(item.Key.Kind), name, item.Reason)

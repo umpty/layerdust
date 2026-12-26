@@ -186,5 +186,5 @@ func (h *head) line() string {
 		return "ended without a message"
 	}
 
-	return text
+	return strings.TrimPrefix(text, "ssh: ")
 }

@@ -19,6 +19,15 @@ const (
 	longID   = 12
 )
 
+// Count writes a number with its noun.
+func Count(number int, noun string) string {
+	if number == 1 {
+		return "1 " + noun
+	}
+
+	return strconv.Itoa(number) + " " + noun + "s"
+}
+
 // Text makes a name from the daemon safe to print: what cannot be seen is written out, so that it cannot deceive.
 func Text(name string) string {
 	safe := true

@@ -147,7 +147,7 @@ func TestShowsAPlanAndRemovesNothing(t *testing.T) {
 
 	session := newSession(t)
 	session.check("25.0 MB image "+short("lost-image")+" no name, no container, nothing is made from it\n"+
-		"12.0 MB cache 1 pieces not used since\nTogether: 37.0 MB", "", "clean", "--dry-run")
+		"12.0 MB cache 1 piece not used since\nTogether: 37.0 MB", "", "clean", "--dry-run")
 	session.check(`"frees_at_least":37000000`, "", "clean", "--dry-run", "--json")
 	session.check("Together: 37.0 MB", "", "clean", "--dry-run", "--quiet")
 	session.check("", "the image shop-web:latest cannot go", "clean", "--dry-run", "--image", "shop-web")

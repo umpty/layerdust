@@ -56,6 +56,8 @@ type Image struct {
 	Tagged time.Time
 	// Labels were set when it was made.
 	Labels map[string]string
+	// Foreign is the size of archives for other platforms, which some daemons add without telling.
+	Foreign int64
 	// Built tells that it was made here, for daemons that know.
 	Built bool
 	// Pulled tells that it came from a registry, for daemons that know.
@@ -399,7 +401,7 @@ func (d *Daemon) sizes(image *Image) (size, shared int64) {
 		}
 	}
 
-	return size, shared
+	return size + image.Foreign, shared
 }
 
 func (d *Daemon) images() []map[string]any {

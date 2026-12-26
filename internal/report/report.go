@@ -267,5 +267,5 @@ func unsized(planned *plan.Plan) string {
 		return ""
 	}
 
-	return fmt.Sprintf(", and %d layers of unknown size", total)
+	return " and " + plain.Count(total, "layer") + " of unknown size"
 }

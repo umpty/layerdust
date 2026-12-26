@@ -28,11 +28,6 @@ func (g *gatherer) archives(layers []*layer) {
 		}
 	}
 
-	sizes := make(map[string]int64, len(g.stock.Images))
-	for _, image := range g.stock.Images {
-		sizes[image.ID] = image.Size
-	}
-
 	members := make(map[string][]*layer)
 
 	for _, one := range layers {
@@ -41,14 +36,42 @@ func (g *gatherer) archives(layers []*layer) {
 		}
 	}
 
+	left := g.beside(members)
+
 	// An image with few layers says the most about each, and others are made on top of it.
 	order := slices.SortedFunc(maps.Keys(members), func(first, second string) int {
-		return cmp.Or(cmp.Compare(len(members[first]), len(members[second])), cmp.Compare(first, second))
+		return cmp.Or(cmp.Compare(g.foreign[first], g.foreign[second]), cmp.Compare(len(members[first]), len(members[second])),
+			cmp.Compare(first, second))
 	})
 
 	for _, image := range order {
-		divide(members[image], sizes[image], g.shared[image])
+		divide(members[image], left[image], g.shared[image])
 	}
+}
+
+// beside is what each image takes beside its files. Some daemons count the archives for other platforms with it, without
+// telling. Such an image is noted as foreign, because it says nothing about its layers.
+func (g *gatherer) beside(members map[string][]*layer) map[string]int64 {
+	left := make(map[string]int64, len(members))
+
+	for _, image := range g.stock.Images {
+		files := int64(0)
+		for _, one := range members[image.ID] {
+			files += one.unpacked
+		}
+
+		left[image.ID] = image.Size - files
+		if left[image.ID] > largest(files, len(members[image.ID])) {
+			g.foreign[image.ID] = 1
+		}
+	}
+
+	return left
+}
+
+// largest is the size that the archives of some layers have at most: files that cannot be made smaller, and the names.
+func largest(files int64, layers int) int64 {
+	return files + files/100 + int64(layers)*slack
 }
 
 // archiveOf reads the size of an archive from build cache, or returns -1. A record of a pulled layer counts the files
@@ -63,14 +86,12 @@ func archiveOf(entry *record, one *layer) int64 {
 	return entry.Size
 }
 
-func divide(layers []*layer, size, shared int64) {
+func divide(layers []*layer, archives, shared int64) {
 	var own, common []*layer
 
-	files, commonFiles := int64(0), int64(0)
+	commonFiles := int64(0)
 
 	for _, one := range layers {
-		files += one.unpacked
-
 		if len(one.images) > 1 {
 			common = append(common, one)
 			commonFiles += one.unpacked
@@ -79,7 +100,6 @@ func divide(layers []*layer, size, shared int64) {
 		}
 	}
 
-	archives := max(size-files, 0)
 	commonArchives := shared - commonFiles
 
 	// Some daemons leave the archives out of the shared size.
@@ -113,13 +133,13 @@ func spread(layers []*layer, sum int64) {
 		open += one.unpacked
 	}
 
-	sum = max(sum, 0)
+	sum = min(max(sum, 0), largest(open, len(layers)))
 
 	most := make(map[string]int64, len(groups))
 	allMost := int64(0)
 
 	for key := range groups {
-		most[key] = min(sum, files[key]+files[key]/100+slack)
+		most[key] = min(sum, largest(files[key], len(groups[key])))
 		allMost += most[key]
 	}
 

@@ -21,7 +21,7 @@ Each tool that was used ran against a daemon of its own, Docker 29.10 with the s
 
 | Tool | Used or read | Gets right | Gets wrong | We take |
 |---|---|---|---|---|
-| `docker system df`, `docker system prune` | Used, on six versions | Always there. Leaves named volumes alone | See the next section. `prune` took the stopped container with its file. With `-a --volumes` also the image of the project that is down and the anonymous volume with data. On overlay2 plain `docker image prune` takes an image that was pulled by its hash | The daemon does every removal itself, and refuses what is in use |
+| `docker system df`, `docker system prune` | Used, on seven versions | Always there. Leaves named volumes alone | See the next section. `prune` took the stopped container with its file. With `-a --volumes` also the image of the project that is down and the anonymous volume with data. On overlay2 plain `docker image prune` takes an image that was pulled by its hash | The daemon does every removal itself, and refuses what is in use |
 | docuum 0.27 | Used | Remembers when an image was last used, which Docker does not. Keeps a disk under a limit | Runs all the time. Removed the image built for the project that is down, because it was the oldest | Nothing is removed for its age alone when it cannot be made again |
 | docker-sweep 0.1 | Used | Shows before it removes, knows Compose projects | Adds up shared layers more than once: it called 85 MB reclaimable on a daemon that held 63 MB | Projects in the list |
 | docker-gc | Used | Exclusion lists | Archived. Its client is refused by Docker 29 | |
@@ -32,8 +32,8 @@ Each tool that was used ran against a daemon of its own, Docker 29.10 with the s
 
 Measured with `du` on the disk of the daemon, by the tests in this repository, on Docker 20.10, 24, 26, 27, 28, 29.0 and 29.10.
 
-- **Containerd store: layers that were built here are stored three times** and counted twice. The build cache keeps its own unpacked copy beside the one of the image, and both use one archive. `docker system df` marks that copy as shared and leaves it out: it showed 347 MB on a disk that held 541 MB.
-- **Overlay2: base images that only the build cache still holds are counted nowhere.** After `docker rmi postgres` 300 MB stayed on the disk, `docker system df` showed 0 images and 11 MB of build cache. The daemon has no size for them, so this program says how many layers it is about.
+- **Containerd store: layers that were built here are stored three times.** The build cache keeps its own unpacked copy beside the one of the image, and both use one archive. `docker system df` of Docker 29.10 showed 347 MB on a disk that held 541 MB, and on another daemon of the same version 7.1 GB on a disk that held 6.0 GB.
+- **Overlay2: base images that only the build cache still holds are counted nowhere.** After `docker rmi postgres` 300 MB stayed on the disk, `docker system df` showed 0 images and 11 MB of build cache. The daemon has no size for them, so this program says how many layers it is about. The store of containerd gives the size of their archives, and not that of their files.
 - **"Reclaimable" counts shared layers of images that are in use.** With one running container on `postgres` and one small image made from it, it called 99 percent of the images reclaimable.
 - **Removing an image frees nothing on overlay2 while the build cache holds its layers**, and only the unpacked half on containerd.
 - **Logs are not counted at all.** By default they grow without a limit.

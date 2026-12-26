@@ -116,6 +116,23 @@ func TestCountsArchivesInTheStoreOfContainerd(t *testing.T) {
 	expect(t, "an image that is not", taken.Freed(images(fake.Hash("blog-image"))), exactly(90))
 }
 
+// Older daemons add the archives of every platform to the size of an image, and do not tell.
+func TestLearnsNoLayerFromAnImageWithOtherPlatforms(t *testing.T) {
+	t.Parallel()
+
+	daemon := fake.New()
+	daemon.Containerd = true
+	base := fake.Step("base", 10)
+	daemon.Images = []*fake.Image{
+		{ID: fake.Hash("base"), Names: []string{"base:1"}, Layers: []fake.Layer{base}, Foreign: 40 * megabyte},
+		{ID: fake.Hash("top"), Names: []string{"top:1"}, Layers: []fake.Layer{base, fake.Step("top", 60)}},
+	}
+	taken := take(t, daemon)
+
+	expect(t, "what is on top", taken.Freed(images(fake.Hash("top"))), exactly(90))
+	expect(t, "together", taken.Total(), 145*megabyte)
+}
+
 func TestSaysMostWhenTwoImagesFitTheSameBuildCache(t *testing.T) {
 	t.Parallel()
 
@@ -177,7 +194,7 @@ func TestNamesWhatItCannotMeasure(t *testing.T) {
 
 	for _, want := range []string{
 		"the volume remote, whose data is outside", "the volume odd, for which", "1.0 MB that the container orphan holds",
-		"the log of the container other, kept by the log driver journald", "1 layers of images that are gone", "2 plugins",
+		"the log of the container other, kept by the log driver journald", "1 layer of images that are gone", "2 plugins",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("unmeasured lacks %q:\n%s", want, text)
