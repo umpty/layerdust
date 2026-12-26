@@ -2,9 +2,12 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -432,5 +435,98 @@ func TestAsksAgainWhenSomethingDisappearedMeanwhile(t *testing.T) {
 		session := newSession(t)
 		session.fake.Broken, session.fake.Heals = path, 2
 		session.check("526 MB together", "")
+	}
+}
+
+// fields collects the names of all fields in a document.
+func fields(content any, found map[string]bool) {
+	switch content := content.(type) {
+	case map[string]any:
+		for name, inner := range content {
+			found[name] = true
+
+			fields(inner, found)
+		}
+	case []any:
+		for _, inner := range content {
+			fields(inner, found)
+		}
+	}
+}
+
+func TestDescribesEveryFieldOfTheJSON(t *testing.T) {
+	t.Parallel()
+
+	manual, err := os.ReadFile("../../docs/json.md")
+	if err != nil {
+		t.Fatalf("read the manual: %v", err)
+	}
+
+	session := newSession(t)
+	session.fake.Images[2].Names = append(session.fake.Images[2].Names, "blog-app:old")
+	found := make(map[string]bool)
+
+	for _, arguments := range []string{
+		"--json", "list --json --ask-registry --log-limit 1K", "why shop-job-1 --json", "clean --json --dry-run",
+		"clean --json --yes --image blog-app:old", "clean --json --yes",
+	} {
+		stdout, stderr, err := session.run(t.Context(), strings.Fields(arguments)...)
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", arguments, err, stderr)
+		}
+
+		var content any
+		if err := json.Unmarshal([]byte(stdout), &content); err != nil {
+			t.Fatalf("%q: %v", arguments, err)
+		}
+
+		fields(content, found)
+	}
+
+	if len(found) < 35 {
+		t.Errorf("only %d fields were seen", len(found))
+	}
+
+	for name := range found {
+		if !regexp.MustCompile("[`.]" + name + "[`.\\[]").Match(manual) {
+			t.Errorf("docs/json.md lacks %s", name)
+		}
+	}
+}
+
+func TestPrintsCommandsThatWork(t *testing.T) {
+	t.Parallel()
+
+	session := newSession(t)
+	session.fake.Images[2].Names = append(session.fake.Images[2].Names, "blog-app:old")
+	session.fake.Volumes[1].Name = "it's odd"
+	tried := 0
+
+	for _, name := range []string{
+		"debian:13", "blog-app", short("lost-image"), short("fresh-image"), "redis@" + fake.Hash("redis"), "shop-job-1", "it's odd",
+		fake.Hash("nameless")[7:],
+	} {
+		stdout, stderr, err := session.run(t.Context(), "why", name)
+		if err != nil {
+			t.Fatalf("why %s: %v\n%s", name, err, stderr)
+		}
+
+		_, printed, _ := strings.Cut(stdout, "remove ")
+
+		// A shell takes the quotes away, which here can only stand around the last word.
+		words := strings.SplitN(strings.TrimSpace(printed), " ", 4)
+		last := len(words) - 1
+		words[last] = strings.ReplaceAll(strings.Trim(words[last], "'"), `'\''`, "'")
+
+		stdout, stderr, err = session.run(t.Context(), append(words[1:], "--dry-run")...)
+		if err != nil || strings.Contains(stdout, "Nothing to remove") {
+			t.Errorf("%q: %v\n%s%s", printed, err, stdout, stderr)
+		}
+
+		tried++
+	}
+
+	if tried != 8 {
+		t.Errorf("only %d commands were tried", tried)
 	}
 }

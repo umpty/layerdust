@@ -17,17 +17,18 @@ import (
 )
 
 const (
-	megabyte = 1_000_000
-	day      = 24 * time.Hour
-	app      = "blog-app"
-	appName  = "blog-app:latest"
-	oldName  = "blog-app:old"
-	data     = "blog_data"
-	jobName  = "shop-job-1"
-	topName  = "top:1"
-	cache    = "build cache"
-	renamed  = "it got or lost a name after the plan"
-	inUse    = "a container came to use it after the plan"
+	megabyte    = 1_000_000
+	day         = 24 * time.Hour
+	app         = "blog-app"
+	appName     = "blog-app:latest"
+	oldName     = "blog-app:old"
+	data        = "blog_data"
+	jobName     = "shop-job-1"
+	topName     = "top:1"
+	cache       = "build cache"
+	renamed     = "it got or lost a name after the plan"
+	noContainer = "there is no container"
+	inUse       = "a container came to use it after the plan"
 )
 
 type scene struct {
@@ -201,9 +202,10 @@ func TestRefusesToPlanWhatIsNeeded(t *testing.T) {
 		{plan.Selection{Volumes: []string{"shop_data"}}, "the volume shop_data cannot go: it is mounted by shop-web-1"},
 		{plan.Selection{Volumes: []string{"shop"}}, "there is no volume shop"},
 		{plan.Selection{Images: []string{"a\x1bb"}}, `there is no image a\x1bb`},
-		{plan.Selection{Images: []string{"6"}}, "more than one image starts with 6"},
-		{plan.Selection{Containers: []string{""}}, "there is no container"},
-		{plan.Selection{Containers: []string{"nobody"}}, "there is no container"},
+		{plan.Selection{Images: []string{fake.Hash("blog-image")[7:18]}}, "there is no image"},
+		{plan.Selection{Containers: []string{fake.Hash("job-1")[7:18]}}, noContainer},
+		{plan.Selection{Containers: []string{""}}, noContainer},
+		{plan.Selection{Containers: []string{"nobody"}}, noContainer},
 	} {
 		_, err := newScene(t, fake.Shop()).plan(&test.selection)
 		if err == nil || !strings.Contains(err.Error(), test.want) {
@@ -738,5 +740,17 @@ func TestEndsARemovalThatHasBegun(t *testing.T) {
 	err := planned.Run(ctx, scene.daemon, func(plan.Result) {})
 	if err == nil || scene.image("lost-image") != nil || len(scene.fake.Records) != 4 {
 		t.Errorf("err = %v, %d images, %d records", err, len(scene.fake.Images), len(scene.fake.Records))
+	}
+}
+
+func TestRefusesAHashThatMeansTwo(t *testing.T) {
+	t.Parallel()
+
+	world := fake.Shop()
+	world.Images[3].ID = world.Images[2].ID[:30] + strings.Repeat("a", 41)
+
+	if _, err := newScene(t, world).plan(&plan.Selection{Images: []string{world.Images[2].ID[7:20]}}); err == nil ||
+		!strings.Contains(err.Error(), "more than one image starts with") {
+		t.Errorf("err = %v", err)
 	}
 }
