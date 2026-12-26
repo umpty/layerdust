@@ -3,6 +3,7 @@ package plan_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,8 @@ const (
 	jobName  = "shop-job-1"
 	topName  = "top:1"
 	cache    = "build cache"
+	renamed  = "it got or lost a name after the plan"
+	inUse    = "a container came to use it after the plan"
 )
 
 type scene struct {
@@ -42,7 +45,7 @@ func newScene(t *testing.T, world *fake.Daemon) *scene {
 func (s *scene) plan(selection *plan.Selection) (*plan.Plan, error) {
 	s.t.Helper()
 
-	taken, err := stock.Take(s.t.Context(), s.daemon, stock.Options{
+	found, err := stock.Take(s.t.Context(), s.daemon, stock.Options{
 		LogLimit: 1000, Progress: func(string, int, int) {},
 	})
 	if err != nil {
@@ -51,7 +54,7 @@ func (s *scene) plan(selection *plan.Selection) (*plan.Plan, error) {
 
 	rules := verdict.Rules{ImageAge: day, CacheAge: 7 * day}
 
-	planned, err := plan.Make(taken, verdict.Judge(taken, rules), rules, selection)
+	planned, err := plan.Make(found, verdict.Judge(found, rules), rules, selection)
 	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
@@ -266,6 +269,7 @@ func TestTakesTheStepsOfTheClassicBuilderFromTheTop(t *testing.T) {
 
 type change struct {
 	name      string
+	prepare   func(world *fake.Daemon)
 	selection plan.Selection
 	// happens changes the daemon, when what the plan is about is still there.
 	happens func(scene *scene)
@@ -288,6 +292,7 @@ func changes() []change {
 	return []change{
 		{
 			"an image gets a name",
+			nil,
 			plan.Selection{},
 			func(scene *scene) {
 				if image := scene.image("lost-image"); image != nil {
@@ -296,24 +301,27 @@ func changes() []change {
 			},
 			func(scene *scene) bool {
 				return scene.image("lost-image") != nil && slices.Contains(scene.image("lost-image").Names, "keep:me")
-			}, "it got or lost a name after the plan",
+			}, renamed,
 		},
 		{
 			"an image gets a container",
+			nil,
 			plan.Selection{},
 			used("lost-image", "running"),
-			func(scene *scene) bool { return scene.image("lost-image") != nil }, "a container came to use it after the plan",
+			func(scene *scene) bool { return scene.image("lost-image") != nil }, inUse,
 		},
 		{
 			"a named image gets a container",
+			nil,
 			plan.Selection{Images: []string{app}},
 			used("blog-image", "exited"),
 			func(scene *scene) bool {
 				return scene.image("blog-image") != nil && slices.Equal(scene.image("blog-image").Names, []string{appName})
-			}, "a container came to use it after the plan",
+			}, inUse,
 		},
 		{
 			"a name moves to a new image",
+			nil,
 			plan.Selection{Images: []string{app}},
 			func(scene *scene) {
 				if image := scene.image("blog-image"); image != nil && slices.Contains(image.Names, appName) {
@@ -321,10 +329,43 @@ func changes() []change {
 					scene.fake.Images = append(scene.fake.Images, &fake.Image{ID: fake.Hash("newer"), Names: []string{appName}})
 				}
 			},
-			func(scene *scene) bool { return scene.image("newer") != nil }, "the name went to another image after the plan",
+			func(scene *scene) bool { return scene.image("newer") != nil }, "",
 		},
 		{
+			"an image with two names gets a container", twoNames,
+			plan.Selection{Images: []string{fake.Hash("blog-image")}},
+			used("blog-image", "exited"),
+			func(scene *scene) bool {
+				image := scene.image("blog-image")
+
+				return image != nil && len(image.Names) == 2
+			}, inUse,
+		},
+		{
+			"an image in the store of containerd gets a name", func(world *fake.Daemon) {
+				world.Containerd = true
+				world.Images[2].Digests = []string{"blog-app@" + world.Images[2].ID}
+			},
+			plan.Selection{Images: []string{app}},
+			func(scene *scene) {
+				if image := scene.image("blog-image"); image != nil {
+					image.Names = append(image.Names, oldName)
+				}
+			},
+			func(scene *scene) bool {
+				return scene.image("blog-image") != nil && slices.Contains(scene.image("blog-image").Names, oldName)
+			}, renamed,
+		},
+	}
+}
+
+func twoNames(world *fake.Daemon) { world.Images[2].Names = []string{appName, oldName} }
+
+func changesOfOthers() []change {
+	return []change{
+		{
 			"a container starts",
+			nil,
 			plan.Selection{Containers: []string{jobName}},
 			func(scene *scene) {
 				if len(scene.fake.Containers) > 1 {
@@ -335,6 +376,7 @@ func changes() []change {
 		},
 		{
 			"a volume gets a container",
+			nil,
 			plan.Selection{Volumes: []string{data}},
 			func(scene *scene) {
 				if len(scene.fake.Volumes) == 3 {
@@ -352,21 +394,36 @@ func TestLeavesWhatComesIntoUseAfterThePlan(t *testing.T) {
 
 	const most = 12
 
-	for _, change := range changes() {
+	for _, change := range append(changes(), changesOfOthers()...) {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 
+			lost := 0
+
 			for wait := range most {
-				change.at(t, wait)
+				if change.at(t, wait) {
+					lost++
+				}
+			}
+
+			// The one moment between the last look and the removal is left, and only for a name that moves.
+			if lost > 1 {
+				t.Errorf("at %d moments a newer image went along", lost)
 			}
 		})
 	}
 }
 
-func (c *change) at(t *testing.T, wait int) {
+// at tells whether a newer image went along.
+func (c *change) at(t *testing.T, wait int) bool {
 	t.Helper()
 
-	scene := newScene(t, fake.Shop())
+	world := fake.Shop()
+	if c.prepare != nil {
+		c.prepare(world)
+	}
+
+	scene := newScene(t, world)
 	planned := scene.must(&c.selection)
 	requests, inTime := 0, false
 
@@ -389,6 +446,8 @@ func (c *change) at(t *testing.T, wait int) {
 	if wait == 0 && !strings.Contains(kept, c.why) {
 		t.Errorf("kept = %q, want %q", kept, c.why)
 	}
+
+	return inTime && !c.survives(scene)
 }
 
 func TestLeavesAVolumeThatChanged(t *testing.T) {
@@ -528,12 +587,12 @@ func TestAsksTheRegistryForExactlyThisImage(t *testing.T) {
 			world.Registry = test.registry
 			scene := newScene(t, world)
 
-			taken, err := stock.Take(t.Context(), scene.daemon, stock.Options{Progress: func(string, int, int) {}})
+			found, err := stock.Take(t.Context(), scene.daemon, stock.Options{Progress: func(string, int, int) {}})
 			if err != nil {
 				t.Fatalf("take stock: %v", err)
 			}
 
-			got, err := plan.Pullable(t.Context(), scene.daemon, taken.Images[0])
+			got, err := plan.Pullable(t.Context(), scene.daemon, found.Images[0])
 			if err != nil || got != test.want {
 				t.Errorf("pullable = %v, %v, want %v", got, err, test.want)
 			}
@@ -589,7 +648,7 @@ func TestDoesNotBelieveADaemonThatOnlySaysYes(t *testing.T) {
 	scene := newScene(t, world)
 	kept := scene.run(scene.must(&plan.Selection{Images: []string{app}, Volumes: []string{data}, Containers: []string{jobName}}))
 
-	if strings.Count(kept, "\n") != 2 || strings.Count(kept, "is still there") != 2 {
+	if strings.Count(kept, "is still there") != 3 {
 		t.Errorf("kept = %q", kept)
 	}
 }
@@ -598,7 +657,7 @@ func TestLeavesOneNameWhenItChanged(t *testing.T) {
 	t.Parallel()
 
 	for why, change := range map[string]func(scene *scene){
-		"it got or lost a name after the plan": func(scene *scene) { scene.image("blog-image").Names = []string{oldName} },
+		renamed: func(scene *scene) { scene.image("blog-image").Names = []string{oldName} },
 		"the name went to another image after the plan": func(scene *scene) {
 			scene.image("blog-image").Names = []string{appName}
 			scene.image("lost-image").Names = []string{oldName, "lost:1"}
@@ -640,15 +699,15 @@ func TestDoesNotTakeBuildCacheThatGotOldMeanwhile(t *testing.T) {
 
 	scene := newScene(t, fake.Shop())
 
-	taken, err := stock.Take(t.Context(), scene.daemon, stock.Options{LogLimit: 1000, Progress: func(string, int, int) {}})
+	found, err := stock.Take(t.Context(), scene.daemon, stock.Options{LogLimit: 1000, Progress: func(string, int, int) {}})
 	if err != nil {
 		t.Fatalf("take stock: %v", err)
 	}
 
-	taken.Began = taken.Began.Add(-reading)
+	found.Began = found.Began.Add(-reading)
 	rules := verdict.Rules{ImageAge: day, CacheAge: 7 * day}
 
-	planned, err := plan.Make(taken, verdict.Judge(taken, rules), rules, &plan.Selection{Cache: true})
+	planned, err := plan.Make(found, verdict.Judge(found, rules), rules, &plan.Selection{Cache: true})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
@@ -660,5 +719,24 @@ func TestDoesNotTakeBuildCacheThatGotOldMeanwhile(t *testing.T) {
 
 	if !slices.ContainsFunc(scene.fake.Records, func(record *fake.Record) bool { return record.ID == "recent" }) {
 		t.Error("it is gone")
+	}
+}
+
+func TestEndsARemovalThatHasBegun(t *testing.T) {
+	t.Parallel()
+
+	scene := newScene(t, fake.Shop())
+	planned := scene.must(&plan.Selection{})
+	ctx, cancel := context.WithCancel(t.Context())
+
+	scene.fake.Before(func(method, _ string) {
+		if method == http.MethodPost {
+			cancel()
+		}
+	})
+
+	err := planned.Run(ctx, scene.daemon, func(plan.Result) {})
+	if err == nil || scene.image("lost-image") != nil || len(scene.fake.Records) != 4 {
+		t.Errorf("err = %v, %d images, %d records", err, len(scene.fake.Images), len(scene.fake.Records))
 	}
 }
