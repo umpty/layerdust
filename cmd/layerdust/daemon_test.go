@@ -73,6 +73,7 @@ var oneAtATime sync.Mutex
 type lab struct {
 	t       *testing.T
 	base    string
+	empties int64
 	address string
 	binary  string
 	home    string
@@ -309,6 +310,8 @@ func (l *lab) empty() {
 	if left := l.docker("images", "--all", "--quiet"); strings.Contains(left, "\n") {
 		l.t.Fatalf("images are left:\n%s", l.docker("images", "--all"))
 	}
+
+	l.rest = l.used() - l.ask().Sizes["total"]
 }
 
 func file(name string, megabytes int) string {
@@ -355,13 +358,7 @@ func TestDaemonFreesWhatIsPromised(t *testing.T) {
 	lab.docker("volume", "create", "shop_data")
 	lab.docker("run", "--rm", "--volume", "shop_data:/data", lab.base, "sh", "-c", file("data/rows", 14))
 
-	total := lab.ask().Sizes["total"]
-	if disk := lab.used(); total < disk*95/100-600_000 || total > disk*102/100 {
-		t.Errorf("counted %d together, and the disk holds %d", total, disk)
-	} else {
-		t.Logf("counted %d together, and the disk holds %d", total, disk)
-	}
-
+	lab.agrees(5, 2)
 	t.Logf("docker system df says\n%s", lab.docker("system", "df"))
 
 	lab.cleaned("an image, while the build cache stays", "--image", "other")
@@ -449,6 +446,19 @@ func (l *lab) entry(name string) *item {
 	l.t.Fatalf("no %s in the list", name)
 
 	return nil
+}
+
+// agrees compares what the program counts with what the disk of the daemon holds, in percent. Before the test there was
+// a rest already: the notes of the daemon itself, and what older versions forget to remove.
+func (l *lab) agrees(less, more int64) {
+	l.t.Helper()
+
+	total, disk := l.ask().Sizes["total"], l.used()-l.rest
+	l.t.Logf("counted %d together, and the disk holds %d beside a rest of %d", total, disk, l.rest)
+
+	if total < disk*(100-less)/100-600_000 || total > disk*(100+more)/100+600_000 {
+		l.t.Errorf("counted %d together, and the disk holds %d", total, disk)
+	}
 }
 
 // between puts a server before the daemon that changes something before a certain request.
@@ -645,9 +655,7 @@ func TestDaemonCountsEachPlatform(t *testing.T) {
 		t.Errorf("two more platforms take %d", grown)
 	}
 
-	if total, disk := lab.ask().Sizes["total"], lab.used(); total < disk*90/100 || total > disk*105/100 {
-		t.Errorf("counted %d together, and the disk holds %d", total, disk)
-	}
+	lab.agrees(5, 5)
 }
 
 func TestDaemonAsksTheRegistry(t *testing.T) {

@@ -57,12 +57,7 @@ func TestDaemonWithRealImages(t *testing.T) {
 	stdout, _, _ = lab.run("list", "--image-age", "0")
 	t.Log(stdout)
 
-	total, disk := lab.ask().Sizes["total"], lab.used()
-	t.Logf("counted %d together, the disk holds %d: %.1f percent", total, disk, 100*float64(total)/float64(disk))
-
-	if total < disk*88/100 || total > disk*103/100 {
-		t.Errorf("counted %d together, and the disk holds %d", total, disk)
-	}
+	lab.agrees(12, 2)
 
 	lab.within("clean", "--image-age", "0")
 	lab.within("clean", "--image", "blog-app", "--volume", "blog_uploads")

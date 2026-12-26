@@ -233,8 +233,9 @@ func (r Rules) Cutoff(now time.Time) time.Time {
 // Cache judges the build cache for a run in which the given images go. It cannot be judged apart from them, because
 // outside the store of containerd a piece that an image has too takes no space of its own.
 func Cache(taken *stock.Stock, rules Rules, gone map[stock.Key]bool) map[stock.Key]Judgement {
+	// The daemon is asked in whole seconds, rounded to its side. What was used in that last second stays, and is not promised.
 	cache := &cache{
-		stock: taken, cutoff: rules.Cutoff(taken.Taken), kept: kept(taken, gone),
+		stock: taken, cutoff: rules.Cutoff(taken.Taken).Add(-time.Second), kept: kept(taken, gone),
 		above: make(map[string][]*stock.Record), found: make(map[stock.Key]Judgement, len(taken.Records)),
 	}
 

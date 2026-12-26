@@ -133,3 +133,23 @@ func TestShowsNamesWithoutDeceit(t *testing.T) {
 	expect(t, found, stock.KindVolume, "shop_data", verdict.InUse, `mounted by a\x1b[2K\u202eb`)
 	expect(t, found, stock.KindVolume, "v", verdict.ByName, "no container, its data is elsewhere")
 }
+
+func TestDoesNotPromiseBuildCacheOfTheLastSecond(t *testing.T) {
+	t.Parallel()
+
+	daemon := fake.Shop()
+
+	for passed, want := range map[string]verdict.Verdict{"168h": verdict.ByName, "168h0m1s": verdict.ByName, "168h0m2s": verdict.Unneeded} {
+		length, err := time.ParseDuration(passed)
+		if err != nil {
+			t.Fatalf("parse %s: %v", passed, err)
+		}
+
+		used := fake.Now().Add(-length)
+		daemon.Records[1].LastUsedAt = &used
+
+		if got := judge(t, daemon)[stock.Key{Kind: stock.KindRecord, ID: "stale"}].Verdict; got != want {
+			t.Errorf("used %s ago: %s, want %s", passed, got, want)
+		}
+	}
+}
