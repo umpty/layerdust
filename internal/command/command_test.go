@@ -82,7 +82,7 @@ func TestRefusesWrongArguments(t *testing.T) {
 		"why":                         "the name of what to explain is missing",
 		"completions":                 `give bash, zsh or fish: ""`,
 		"completions csh":             `give bash, zsh or fish: "csh"`,
-		"help claen":                   `unknown command: "claen", did you mean clean?`,
+		"help xclean":                 `unknown command: "xclean", did you mean clean?`,
 		"clean --cache-age -1h":       `--cache-age: "-1h" is not a time`,
 		"clean --cache-age 1w":        `--cache-age: "1w" is not a time`,
 		"clean --cache-age 99999999d": "is not a time",
