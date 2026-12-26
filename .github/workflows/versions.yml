@@ -1,0 +1,50 @@
+name: versions
+
+on:
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: versions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  daemon:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { docker: 20.10.24, store: overlay2 }
+          - { docker: 24.0.9, store: overlay2 }
+          - { docker: 26.1.4, store: containerd }
+          - { docker: 27.5.1, store: overlay2 }
+          - { docker: 28.5.2, store: containerd }
+          - { docker: 28.5.2, store: overlay2 }
+          - { docker: 29.0.4, store: containerd }
+          - { docker: 29.10.2, store: containerd }
+          - { docker: 29.10.2, store: overlay2 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LAYERDUST_DOCKER: ${{ matrix.docker }}
+      LAYERDUST_STORE: ${{ matrix.store }}
+      LAYERDUST_DAEMON: tcp://127.0.0.1:23750
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: scripts/daemon
+      - run: go test -count=1 -v -run Daemon ./cmd/layerdust
+      - if: ${{ matrix.docker == '29.10.2' }}
+        run: go test -count=1 -v -timeout 18m -run 'RealImages|Budgets' ./cmd/layerdust
+        env:
+          LAYERDUST_COMPARE: "1"

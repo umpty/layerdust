@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=${LAYERDUST_DOCKER:-29.10.2}
+store=${LAYERDUST_STORE:-default}
+name=layerdust-test-${LAYERDUST_PORT:-23750}
+port=${LAYERDUST_PORT:-23750}
+
+if ! command -v docker > /dev/null || ! docker version > /dev/null 2>&1; then
+  echo "no docker here, so the tests against a daemon are left out" >&2
+  exit 0
+fi
+
+docker rm --force --volumes "$name" > /dev/null 2>&1 || true
+if [ "${1:-start}" = stop ]; then
+  exit 0
+fi
+
+settings='{"labels": ["layerdust.test=1"]'
+case "$store" in
+  default) ;;
+  containerd) settings+=', "features": {"containerd-snapshotter": true}' ;;
+  overlay2) settings+=', "features": {"containerd-snapshotter": false}, "storage-driver": "overlay2"' ;;
+  *)
+    echo "LAYERDUST_STORE is default, containerd or overlay2" >&2
+    exit 2
+    ;;
+esac
+
+# shellcheck disable=SC2016 # the shell in the container expands it
+docker run --detach --privileged --name "$name" --cpus 2 --memory 2g --env DOCKER_TLS_CERTDIR= --env "SETTINGS=$settings}" \
+  --publish "127.0.0.1:$port:2375" --entrypoint sh "docker:$version-dind" -c '
+    mkdir -p /etc/docker
+    echo "$SETTINGS" > /etc/docker/daemon.json
+    exec dockerd-entrypoint.sh dockerd --host tcp://0.0.0.0:2375 --host unix:///var/run/docker.sock
+  ' > /dev/null
+
+for _ in {1..120}; do
+  if docker --host "tcp://127.0.0.1:$port" info > /dev/null 2>&1; then
+    exit 0
+  fi
+  sleep 1
+done
+docker logs "$name" >&2
+exit 1
