@@ -8,16 +8,8 @@ Not released yet.
 
 ## Install and update
 
-Linux and macOS:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- layerdust
-```
-
-Windows:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/umpty/install/main/install.ps1))) -Name layerdust
 ```
 
 Run the same command again to update. With Homebrew: `brew install umpty/tap/layerdust` and `brew upgrade`.
@@ -26,7 +18,13 @@ Run the same command again to update. With Homebrew: `brew install umpty/tap/lay
 
 ```sh
 layerdust
+layerdust list
+layerdust why node:22
+layerdust clean --dry-run
+layerdust clean
 ```
+
+`clean` shows its plan, asks, and looks at everything again right before it goes. In a script, `--yes` answers. `layerdust help clean` describes every option.
 
 ## Development
 

@@ -1,0 +1,523 @@
+package stock
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/umpty/layerdust/internal/engine"
+	"github.com/umpty/layerdust/internal/plain"
+)
+
+const (
+	atOnce    = 8
+	megabyte  = 1 << 20
+	noName    = "<none>"
+	composed  = "com.docker.compose.project"
+	stacked   = "com.docker.stack.namespace"
+	anonymous = "com.docker.volume.anonymous"
+
+	// LeftoverRepository holds the names that an image gets for the moment of its removal. No registry can have it.
+	LeftoverRepository = "layerdust.invalid/leftover"
+)
+
+// Options say how to take stock.
+type Options struct {
+	// LogLimit is how much of a log is read at most.
+	LogLimit int64
+	// Now is the time to compare with.
+	Now time.Time
+	// Progress is told what is read, how far it is and how much there is.
+	Progress func(what string, done, total int)
+}
+
+type gatherer struct {
+	daemon  *engine.Daemon
+	options Options
+	stock   *Stock
+	layers  map[string]*layer
+	shared  map[string]int64
+	lock    sync.Mutex
+}
+
+// Take reads everything the daemon has. An object that disappears meanwhile is left out.
+func Take(ctx context.Context, daemon *engine.Daemon, options Options) (*Stock, error) {
+	gather := &gatherer{
+		daemon:  daemon,
+		options: options,
+		stock:   &Stock{Taken: options.Now, Containerd: daemon.Info.Containerd()},
+		layers:  make(map[string]*layer),
+		shared:  make(map[string]int64),
+	}
+
+	options.Progress("disk usage", 0, 0)
+
+	usage, err := daemon.Usage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	images, err := daemon.Images(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	if err := gather.containers(ctx, usage.Containers); err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	gather.volumes(usage.Volumes)
+
+	if err := gather.images(ctx, usage.Images, images); err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	gather.store(newRecords(usage.Cache, gather.stock.Containerd))
+	gather.goneImages(usage.Containers)
+
+	if err := gather.others(ctx); err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	return gather.stock, nil
+}
+
+// each runs work on every item, a few at once, and stops at the first fault.
+func each[T any](ctx context.Context, items []T, work func(context.Context, *T) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	var group sync.WaitGroup
+
+	next := make(chan *T)
+
+	for range min(atOnce, len(items)) {
+		group.Go(func() {
+			for item := range next {
+				if err := work(ctx, item); err != nil {
+					cancel(err)
+				}
+			}
+		})
+	}
+
+	for index := range items {
+		select {
+		case next <- &items[index]:
+		case <-ctx.Done():
+		}
+	}
+
+	close(next)
+	group.Wait()
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("stopped: %w", context.Cause(ctx))
+	}
+
+	return nil
+}
+
+func (g *gatherer) containers(ctx context.Context, summaries []engine.ContainerSummary) error {
+	containers := make([]*Container, len(summaries))
+	for index := range summaries {
+		containers[index] = newContainer(&summaries[index])
+	}
+
+	done := 0
+
+	err := each(ctx, containers, func(ctx context.Context, item **Container) error {
+		container := *item
+
+		details, err := g.daemon.Container(ctx, container.ID)
+		if engine.IsMissing(err) {
+			container.ID = ""
+
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("look at a container: %w", err)
+		}
+
+		container.State = details.State.Status
+		container.Started, container.Finished = details.State.StartedAt, details.State.FinishedAt
+		container.Log = readLog(ctx, g.daemon, container.ID, &details, g.options.LogLimit)
+
+		g.lock.Lock()
+		defer g.lock.Unlock()
+
+		done++
+		g.options.Progress("containers", done, len(containers))
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	g.stock.Containers = slices.DeleteFunc(containers, func(container *Container) bool { return container.ID == "" })
+
+	for _, container := range g.stock.Containers {
+		key := []Key{{KindContainer, container.ID}}
+		g.stock.Assets = append(g.stock.Assets,
+			&Asset{Part: PartContainers, Size: container.Size, Holders: key},
+			&Asset{Part: PartLogs, Size: container.Log.Size, Holders: key})
+		g.unmeasuredLog(container)
+	}
+
+	return nil
+}
+
+func (g *gatherer) unmeasuredLog(container *Container) {
+	name := plain.Text(container.Name)
+
+	if container.Log.Partial {
+		g.skipf("the rest of the log of the container %s, which is longer than %s", name, plain.Size(container.Log.Size))
+	}
+
+	if container.Log.Unread != "" {
+		g.skipf("the log of the container %s, %s", name, plain.Text(container.Log.Unread))
+	}
+}
+
+func (g *gatherer) skipf(format string, values ...any) {
+	g.stock.Unmeasured = append(g.stock.Unmeasured, fmt.Sprintf(format, values...))
+}
+
+func newContainer(summary *engine.ContainerSummary) *Container {
+	container := &Container{
+		ID:        summary.ID,
+		Name:      plain.ShortID(summary.ID),
+		Image:     summary.ImageID,
+		ImageName: summary.Image,
+		Project:   project(summary.Labels),
+		State:     summary.State,
+		Created:   time.Unix(summary.Created, 0),
+		Size:      max(summary.SizeRw, 0),
+	}
+
+	for _, name := range summary.Names {
+		// A name with a second slash is that of a link from another container.
+		if name = strings.TrimPrefix(name, "/"); name != "" && !strings.Contains(name, "/") {
+			container.Name = name
+		}
+	}
+
+	for _, mount := range summary.Mounts {
+		if mount.Type == "volume" && mount.Name != "" {
+			container.Volumes = append(container.Volumes, mount.Name)
+		}
+	}
+
+	return container
+}
+
+func project(labels map[string]string) string {
+	return cmp.Or(labels[composed], labels[stacked])
+}
+
+func (g *gatherer) volumes(given []engine.Volume) {
+	for index := range given {
+		volume := newVolume(&given[index])
+
+		for _, container := range g.stock.Containers {
+			if slices.Contains(container.Volumes, volume.Name) {
+				volume.Containers = append(volume.Containers, container.ID)
+				volume.Project = cmp.Or(volume.Project, container.Project)
+			}
+		}
+
+		switch {
+		case volume.Elsewhere:
+			g.skipf("the volume %s, whose data is outside the store of Docker", plain.Text(volume.Name))
+		case volume.Size < 0:
+			g.skipf("the volume %s, for which Docker gives no size", plain.Text(volume.Name))
+		default:
+			g.stock.Assets = append(g.stock.Assets,
+				&Asset{Part: PartVolumes, Size: volume.Size, Holders: []Key{{KindVolume, volume.Name}}})
+		}
+
+		g.stock.Volumes = append(g.stock.Volumes, volume)
+	}
+}
+
+func newVolume(given *engine.Volume) *Volume {
+	_, marked := given.Labels[anonymous]
+	volume := &Volume{
+		Name: given.Name, Driver: given.Driver, Size: -1, Project: project(given.Labels),
+		Elsewhere: given.Driver != "local" || given.Options["type"] != "" || given.Options["device"] != "",
+		Anonymous: marked || isHash(given.Name),
+	}
+
+	if created, err := time.Parse(time.RFC3339, given.CreatedAt); err == nil {
+		volume.Created = created
+	}
+
+	if given.UsageData != nil {
+		volume.Size, volume.Claimed = given.UsageData.Size, given.UsageData.RefCount
+	}
+
+	return volume
+}
+
+func isHash(name string) bool {
+	return len(name) == nameLimit && strings.Trim(name, "0123456789abcdef") == ""
+}
+
+func (g *gatherer) images(ctx context.Context, counted, listed []engine.ImageSummary) error {
+	claimed := make(map[string]int64, len(counted))
+	for index := range counted {
+		claimed[counted[index].ID] = counted[index].Containers
+	}
+
+	for index := range listed {
+		listed[index].Containers = max(listed[index].Containers, claimed[listed[index].ID])
+	}
+
+	images := make([]*Image, len(listed))
+	places := make([]int, len(listed))
+
+	for index := range places {
+		places[index] = index
+	}
+
+	done := 0
+
+	err := each(ctx, places, func(ctx context.Context, place *int) error {
+		image, variants, err := g.image(ctx, &listed[*place])
+		if engine.IsMissing(err) {
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("look at an image: %w", err)
+		}
+
+		images[*place] = image
+
+		g.lock.Lock()
+		defer g.lock.Unlock()
+
+		g.shared[image.ID] = listed[*place].SharedSize
+
+		for _, layers := range variants {
+			g.stack(image.ID, layers)
+		}
+
+		done++
+		g.options.Progress("images", done, len(images))
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	g.stock.Images = slices.DeleteFunc(images, func(image *Image) bool { return image == nil })
+
+	return nil
+}
+
+type described struct {
+	names []string
+	steps []engine.Step
+}
+
+func (g *gatherer) image(ctx context.Context, summary *engine.ImageSummary) (*Image, []described, error) {
+	image := newImage(summary)
+
+	details, variants, err := g.variants(ctx, summary)
+	if err != nil {
+		return image, nil, err
+	}
+
+	image.Tagged = details.Metadata.LastTagTime
+	image.Origin = g.origin(image, &details)
+
+	for _, container := range g.stock.Containers {
+		if container.Image == image.ID && container.Project != "" && !slices.Contains(image.Projects, container.Project) {
+			image.Projects = append(image.Projects, container.Project)
+		}
+	}
+
+	slices.Sort(image.Projects)
+
+	if len(variants) == 0 {
+		image.Unread = "its layers could not be told apart"
+	}
+
+	return image, variants, nil
+}
+
+func (g *gatherer) origin(image *Image, details *engine.Image) Origin {
+	switch {
+	case len(details.Identity.Pull) > 0:
+		return Pulled
+	case len(details.Identity.Build) > 0:
+		return Built
+	case g.stock.Containerd:
+		return Unknown
+	case len(image.Digests) > 0:
+		return Pulled
+	default:
+		return Built
+	}
+}
+
+func newImage(summary *engine.ImageSummary) *Image {
+	image := &Image{
+		ID: summary.ID, Parent: summary.ParentID, Created: time.Unix(summary.Created, 0),
+		Claimed: summary.Containers, Size: max(summary.Size, 0),
+	}
+
+	for _, name := range slices.Concat(summary.RepoTags, summary.RepoDigests) {
+		_, _, hashed := strings.Cut(name, "@")
+
+		switch {
+		case strings.HasPrefix(name, LeftoverRepository):
+			if !hashed {
+				image.Leftover = name
+			}
+		case strings.Contains(name, noName), slices.Contains(image.Digests, name):
+		case hashed:
+			image.Digests = append(image.Digests, name)
+		default:
+			image.Names = append(image.Names, name)
+		}
+	}
+
+	if name := project(summary.Labels); name != "" {
+		image.Projects = append(image.Projects, name)
+	}
+
+	return image
+}
+
+// platforms lists the platforms of an image whose content is here, or nothing in particular for the one of the daemon.
+func (g *gatherer) platforms(summary *engine.ImageSummary) []*engine.Platform {
+	var platforms []*engine.Platform
+
+	if g.daemon.KnowsPlatforms() {
+		for _, manifest := range summary.Manifests {
+			if manifest.Kind == "image" && manifest.Available && manifest.Descriptor.Platform != nil {
+				platforms = append(platforms, manifest.Descriptor.Platform)
+			}
+		}
+	}
+
+	if len(platforms) == 0 {
+		return []*engine.Platform{nil}
+	}
+
+	return platforms
+}
+
+// variants describes the layers of an image, for each platform whose content is here.
+func (g *gatherer) variants(ctx context.Context, summary *engine.ImageSummary) (engine.Image, []described, error) {
+	var (
+		first    engine.Image
+		variants []described
+	)
+
+	for index, platform := range g.platforms(summary) {
+		details, err := g.daemon.Image(ctx, summary.ID, platform)
+		if err != nil {
+			return first, nil, fmt.Errorf("read a variant: %w", err)
+		}
+
+		if index == 0 {
+			first = details
+		}
+
+		steps, err := g.daemon.History(ctx, summary.ID, platform)
+		if err != nil {
+			return first, nil, fmt.Errorf("read a variant: %w", err)
+		}
+
+		made := madeBy(details.RootFS.Layers, steps)
+		if made == nil {
+			return first, nil, nil
+		}
+
+		variants = append(variants, described{names: details.RootFS.Layers, steps: made})
+	}
+
+	return first, variants, nil
+}
+
+func (g *gatherer) stack(image string, variant described) {
+	layers := make([]*layer, len(variant.names))
+
+	for index, name := range chain(variant.names) {
+		if g.layers[name] == nil {
+			g.layers[name] = &layer{
+				content: variant.names[index], index: index, images: make(map[string]bool),
+				unpacked: variant.steps[index].Size, step: variant.steps[index].CreatedBy,
+			}
+			if index > 0 {
+				g.layers[name].below = layers[index-1]
+			}
+		}
+
+		layers[index] = g.layers[name]
+		layers[index].images[image] = true
+	}
+}
+
+// goneImages looks for containers whose image is not listed any more. They still hold its layers.
+func (g *gatherer) goneImages(summaries []engine.ContainerSummary) {
+	for index := range summaries {
+		summary := &summaries[index]
+		known := slices.ContainsFunc(g.stock.Images, func(image *Image) bool { return image.ID == summary.ImageID })
+		held := summary.SizeRootFs - summary.SizeRw
+
+		if known || held <= 0 {
+			continue
+		}
+
+		container := newContainer(summary)
+		g.stock.Assets = append(g.stock.Assets,
+			&Asset{Part: PartImages, Size: held, Holders: []Key{{KindContainer, container.ID}}, Maybe: true})
+		g.skipf("up to %s that the container %s holds of an image that is gone", plain.Size(held), plain.Text(container.Name))
+	}
+}
+
+func (g *gatherer) others(ctx context.Context) error {
+	unsized := 0
+
+	for _, entry := range g.stock.Records {
+		if entry.Unsized {
+			unsized++
+		}
+	}
+
+	if unsized > 0 {
+		g.skipf("%d layers of images that are gone, which the build cache holds and for which Docker gives no size", unsized)
+	}
+
+	plugins, err := g.daemon.Plugins(ctx)
+	if err != nil {
+		return fmt.Errorf("look at the plugins: %w", err)
+	}
+
+	if plugins > 0 {
+		g.skipf("the files of %d plugins", plugins)
+	}
+
+	return nil
+}
+
+func imageKeys(images map[string]bool) []Key {
+	keys := make([]Key, 0, len(images))
+	for _, id := range slices.Sorted(maps.Keys(images)) {
+		keys = append(keys, Key{KindImage, id})
+	}
+
+	return keys
+}
