@@ -493,3 +493,40 @@ func TestDescribesEveryFieldOfTheJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintsCommandsThatWork(t *testing.T) {
+	t.Parallel()
+
+	session := newSession(t)
+	session.fake.Images[2].Names = append(session.fake.Images[2].Names, "blog-app:old")
+	session.fake.Volumes[1].Name = "it's odd"
+	tried := 0
+
+	for _, name := range []string{
+		"debian:13", "blog-app", short("lost-image"), short("fresh-image"), "redis@" + fake.Hash("redis"), "shop-job-1", "it's odd",
+		fake.Hash("nameless")[7:],
+	} {
+		stdout, stderr, err := session.run(t.Context(), "why", name)
+		if err != nil {
+			t.Fatalf("why %s: %v\n%s", name, err, stderr)
+		}
+
+		_, printed, _ := strings.Cut(stdout, "remove ")
+
+		// A shell takes the quotes away, which here can only stand around the last word.
+		words := strings.SplitN(strings.TrimSpace(printed), " ", 4)
+		last := len(words) - 1
+		words[last] = strings.ReplaceAll(strings.Trim(words[last], "'"), `'\''`, "'")
+
+		stdout, stderr, err = session.run(t.Context(), append(words[1:], "--dry-run")...)
+		if err != nil || strings.Contains(stdout, "Nothing to remove") {
+			t.Errorf("%q: %v\n%s%s", printed, err, stdout, stderr)
+		}
+
+		tried++
+	}
+
+	if tried != 8 {
+		t.Errorf("only %d commands were tried", tried)
+	}
+}
