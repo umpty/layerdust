@@ -59,6 +59,8 @@ func (s *session) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		text = `{"ApiVersion":"1.52"}`
 	case strings.HasSuffix(request.URL.Path, "/info"):
 		text = `{"ServerVersion":"29.0.0","Driver":"overlay2","SystemTime":"2026-05-20T12:00:00Z"}`
+	case strings.HasSuffix(request.URL.Path, "/events"):
+		text = ""
 	case strings.HasSuffix(request.URL.Path, "/system/df"):
 		if s.block != nil {
 			close(s.reached)
@@ -226,7 +228,7 @@ func TestTalksThroughSSH(t *testing.T) {
 	replace(t, filepath.Join(folder, "ssh"), script)
 	session.path = folder + ":" + session.path
 
-	session.check(0, "ssh://box:2222", "", hostOption, "ssh://me@box:2222")
+	session.check(0, "ssh://me@box:2222", "", hostOption, "ssh://me@box:2222")
 
 	//nolint:gosec // it is in a directory of this test
 	arguments, err := os.ReadFile(filepath.Join(folder, "ssh.log"))

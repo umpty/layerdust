@@ -15,12 +15,16 @@ import (
 )
 
 const (
-	atOnce    = 8
-	megabyte  = 1 << 20
-	noName    = "<none>"
-	composed  = "com.docker.compose.project"
-	stacked   = "com.docker.stack.namespace"
-	anonymous = "com.docker.volume.anonymous"
+	atOnce   = 8
+	megabyte = 1 << 20
+	// firstRelease is when docker came out. An image from before then has a made up date.
+	firstRelease = 1363737600
+	noName       = "<none>"
+	kindImage    = "image"
+	kindVolume   = "volume"
+	composed     = "com.docker.compose.project"
+	stacked      = "com.docker.stack.namespace"
+	anonymous    = "com.docker.volume.anonymous"
 
 	// LeftoverRepository holds the names that an image gets for the moment of its removal. No registry can have it.
 	LeftoverRepository = "layerdust.invalid/leftover"
@@ -30,6 +34,8 @@ const (
 type Options struct {
 	// LogLimit is how much of a log is read at most.
 	LogLimit int64
+	// Since is how far back it matters when an image arrived.
+	Since time.Duration
 	// Progress is told what is read, how far it is and how much there is.
 	Progress func(what string, done, total int)
 }
@@ -40,6 +46,8 @@ type gatherer struct {
 	stock   *Stock
 	layers  map[string]*layer
 	shared  map[string]int64
+	seen    map[string]time.Time
+	served  []engine.Service
 	foreign map[string]int
 	lock    sync.Mutex
 }
@@ -52,6 +60,7 @@ func Take(ctx context.Context, daemon *engine.Daemon, options Options) (*Stock, 
 		stock:   &Stock{Taken: daemon.Info.SystemTime, Began: time.Now(), Containerd: daemon.Info.Containerd()},
 		layers:  make(map[string]*layer),
 		shared:  make(map[string]int64),
+		seen:    make(map[string]time.Time),
 		foreign: make(map[string]int),
 	}
 
@@ -68,6 +77,10 @@ func Take(ctx context.Context, daemon *engine.Daemon, options Options) (*Stock, 
 	}
 
 	if err := gather.containers(ctx, usage.Containers); err != nil {
+		return nil, fmt.Errorf("take stock: %w", err)
+	}
+
+	if err := gather.surroundings(ctx, options.Since); err != nil {
 		return nil, fmt.Errorf("take stock: %w", err)
 	}
 
@@ -146,6 +159,7 @@ func (g *gatherer) containers(ctx context.Context, summaries []engine.ContainerS
 		}
 
 		container.State = details.State.Status
+		container.Apparent = !g.stock.Containerd && container.Size > 0
 		container.Started, container.Finished = details.State.StartedAt, details.State.FinishedAt
 		container.Log = readLog(ctx, g.daemon, container.ID, &details, g.options.LogLimit)
 
@@ -166,7 +180,7 @@ func (g *gatherer) containers(ctx context.Context, summaries []engine.ContainerS
 	for _, container := range g.stock.Containers {
 		key := []Key{{KindContainer, container.ID}}
 		g.stock.Assets = append(g.stock.Assets,
-			&Asset{Part: PartContainers, Size: container.Size, Holders: key},
+			&Asset{Part: PartContainers, Size: container.Size, Holders: key, Apparent: container.Apparent},
 			&Asset{Part: PartLogs, Size: container.Log.Size, Holders: key})
 		g.unmeasuredLog(container)
 	}
@@ -184,6 +198,32 @@ func (g *gatherer) unmeasuredLog(container *Container) {
 	if container.Log.Unread != "" {
 		g.skipf("the log of the container %s, %s", name, plain.Text(container.Log.Unread))
 	}
+}
+
+// surroundings reads what the daemon remembers of the arrival of images, and which services a swarm has.
+func (g *gatherer) surroundings(ctx context.Context, since time.Duration) error {
+	events, err := g.daemon.Events(ctx, g.stock.Taken.Add(-since))
+	if err != nil {
+		return fmt.Errorf("look at the images: %w", err)
+	}
+
+	for index := range events {
+		event := &events[index]
+		if slices.Contains([]string{"create", "load", "import", "pull", "tag"}, event.Action) {
+			g.seen[event.Actor.ID] = time.Unix(0, event.TimeNano)
+		}
+	}
+
+	g.served, err = g.daemon.Services(ctx)
+	if err != nil {
+		return fmt.Errorf("look at the swarm: %w", err)
+	}
+
+	if swarm := g.daemon.Info.Swarm; swarm.LocalNodeState == "active" && !swarm.ControlAvailable {
+		g.skipf("what the services of the swarm ask for, which only its managers know")
+	}
+
+	return nil
 }
 
 func (g *gatherer) skipf(format string, values ...any) {
@@ -210,8 +250,12 @@ func newContainer(summary *engine.ContainerSummary) *Container {
 	}
 
 	for _, mount := range summary.Mounts {
-		if mount.Type == "volume" && mount.Name != "" {
+		if mount.Type == kindVolume && mount.Name != "" {
 			container.Volumes = append(container.Volumes, mount.Name)
+		}
+
+		if mount.Type == kindImage && mount.Name != "" {
+			container.Images = append(container.Images, mount.Name)
 		}
 	}
 
@@ -233,6 +277,13 @@ func (g *gatherer) volumes(given []engine.Volume) {
 			}
 		}
 
+		for index := range g.served {
+			spec := &g.served[index].Spec
+			if slices.Contains(spec.TaskTemplate.ContainerSpec.Mounts, engine.ServiceMount{Type: kindVolume, Source: volume.Name}) {
+				volume.Services = append(volume.Services, spec.Name)
+			}
+		}
+
 		switch {
 		case volume.Elsewhere:
 			g.skipf("the volume %s, whose data is outside the store of Docker", plain.Text(volume.Name))
@@ -240,7 +291,7 @@ func (g *gatherer) volumes(given []engine.Volume) {
 			g.skipf("the volume %s, for which Docker gives no size", plain.Text(volume.Name))
 		default:
 			g.stock.Assets = append(g.stock.Assets,
-				&Asset{Part: PartVolumes, Size: volume.Size, Holders: []Key{{KindVolume, volume.Name}}})
+				&Asset{Part: PartVolumes, Size: volume.Size, Holders: []Key{{KindVolume, volume.Name}}, Apparent: true})
 		}
 
 		g.stock.Volumes = append(g.stock.Volumes, volume)
@@ -339,20 +390,77 @@ func (g *gatherer) image(ctx context.Context, summary *engine.ImageSummary) (*Im
 
 	image.Tagged = details.Metadata.LastTagTime
 	image.Origin = g.origin(image, &details)
+	image.Arrived = g.arrived(image, &details, variants)
 
-	for _, container := range g.stock.Containers {
-		if container.Image == image.ID && container.Project != "" && !slices.Contains(image.Projects, container.Project) {
-			image.Projects = append(image.Projects, container.Project)
+	for index := range g.served {
+		if spec := &g.served[index].Spec; image.is(spec.TaskTemplate.ContainerSpec.Image) {
+			image.Services = append(image.Services, spec.Name)
 		}
 	}
 
-	slices.Sort(image.Projects)
+	image.projects(g.stock.Containers)
 
 	if len(variants) == 0 {
 		image.Unread = "its layers could not be told apart"
 	}
 
 	return image, variants, nil
+}
+
+// is tells whether a service of a swarm means this image. It names the tag and the hash together.
+func (i *Image) is(given string) bool {
+	_, digest, hashed := strings.Cut(given, "@")
+
+	return Means(given, i.ID, i.Names) ||
+		hashed && slices.ContainsFunc(i.Digests, func(own string) bool { return strings.HasSuffix(own, "@"+digest) })
+}
+
+// projects adds the projects of the containers that use the image to its own.
+func (i *Image) projects(containers []*Container) {
+	for _, container := range containers {
+		if (container.Image == i.ID || container.Holds(i)) && container.Project != "" && !slices.Contains(i.Projects, container.Project) {
+			i.Projects = append(i.Projects, container.Project)
+		}
+	}
+
+	slices.Sort(i.Projects)
+}
+
+// arrived finds the last moment at which the image is known to have come to this daemon. The date in an image is that of
+// its maker, who can set it: builds that have to give the same result twice take a round second, often years ago. So a date
+// without a fraction, or before a step below it, says nothing. A build and a name are noted by the daemon itself.
+func (g *gatherer) arrived(image *Image, details *engine.Image, variants []described) time.Time {
+	latest := g.seen[image.ID]
+	moments := []time.Time{image.Tagged}
+
+	created, err := time.Parse(time.RFC3339Nano, details.Created)
+	below := slices.ContainsFunc(variants, func(variant described) bool {
+		return slices.ContainsFunc(variant.steps, func(step engine.Step) bool { return step.Created > created.Unix()+1 })
+	})
+
+	if err == nil && !below {
+		moments = append(moments, created)
+	}
+
+	for _, build := range details.Identity.Build {
+		latest = later(latest, build.CreatedAt)
+	}
+
+	for _, moment := range moments {
+		if moment.Nanosecond() != 0 && moment.Unix() > firstRelease {
+			latest = later(latest, moment)
+		}
+	}
+
+	return latest
+}
+
+func later(first, second time.Time) time.Time {
+	if second.After(first) {
+		return second
+	}
+
+	return first
 }
 
 func (g *gatherer) origin(image *Image, details *engine.Image) Origin {
@@ -405,7 +513,7 @@ func (g *gatherer) platforms(summary *engine.ImageSummary) []*engine.Platform {
 
 	if g.daemon.KnowsPlatforms() {
 		for _, manifest := range summary.Manifests {
-			if manifest.Kind == "image" && manifest.Available && manifest.Descriptor.Platform != nil {
+			if manifest.Kind == kindImage && manifest.Available && manifest.Descriptor.Platform != nil {
 				platforms = append(platforms, manifest.Descriptor.Platform)
 			}
 		}

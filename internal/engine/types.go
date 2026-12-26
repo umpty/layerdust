@@ -34,6 +34,68 @@ type Info struct {
 	OperatingSystem string
 	// SystemTime is the time on its clock.
 	SystemTime time.Time
+	// Swarm is its place in a swarm.
+	Swarm Swarm
+}
+
+// Swarm is the place of a daemon in a swarm.
+type Swarm struct {
+	// LocalNodeState is active when it is in one.
+	LocalNodeState string
+	// ControlAvailable tells whether it is a manager.
+	ControlAvailable bool
+}
+
+// Service is a service of a swarm.
+type Service struct {
+	// Spec is what it is made to be.
+	Spec ServiceSpec
+}
+
+// ServiceSpec is what a service is made to be.
+type ServiceSpec struct {
+	// Name is its name.
+	Name string
+	// TaskTemplate describes its containers.
+	TaskTemplate TaskTemplate
+}
+
+// TaskTemplate describes the containers of a service.
+type TaskTemplate struct {
+	// ContainerSpec is one container.
+	ContainerSpec ContainerSpec
+}
+
+// ContainerSpec is one container of a service.
+type ContainerSpec struct {
+	// Image is the image, with its hash.
+	Image string
+	// Mounts are the volumes and directories.
+	Mounts []ServiceMount
+}
+
+// ServiceMount is something mounted in the containers of a service.
+type ServiceMount struct {
+	// Type is volume, bind, image or another kind.
+	Type string
+	// Source is the name of the volume or image.
+	Source string
+}
+
+// Event is something that happened to an image.
+type Event struct {
+	// Action is create, load, tag or another word.
+	Action string `json:"Action"`
+	// Actor is the image.
+	Actor Actor `json:"Actor"`
+	// TimeNano is when, in nanoseconds.
+	TimeNano int64 `json:"timeNano"`
+}
+
+// Actor is what an event is about.
+type Actor struct {
+	// ID names it.
+	ID string `json:"ID"`
 }
 
 // Containerd tells whether the images are in the store of containerd.
@@ -150,6 +212,8 @@ type Image struct {
 	RepoTags []string
 	// RepoDigests are its names with a hash.
 	RepoDigests []string
+	// Created is when it was made, which its maker can set to anything.
+	Created string
 	// RootFS lists the layers, the lowest first.
 	RootFS RootFS
 	// Metadata is what this daemon noted.
@@ -173,9 +237,15 @@ type Metadata struct {
 // Identity is where an image came from.
 type Identity struct {
 	// Build has an entry for each build that made it.
-	Build []any
+	Build []BuildOrigin
 	// Pull has an entry for each registry that it came from.
 	Pull []any
+}
+
+// BuildOrigin is a build that made an image.
+type BuildOrigin struct {
+	// CreatedAt is when the image was made here, on the clock of the daemon.
+	CreatedAt time.Time
 }
 
 // Step is one step of the history of an image.
@@ -184,13 +254,15 @@ type Step struct {
 	CreatedBy string
 	// Size is what the step added.
 	Size int64
+	// Created is when it was made, in seconds.
+	Created int64
 }
 
 // Mount is something mounted in a container.
 type Mount struct {
 	// Type is volume, bind or another kind.
 	Type string
-	// Name is that of the volume.
+	// Name is that of the volume, or the name or ID of the image as it was given.
 	Name string
 	// Destination is where the container sees it.
 	Destination string

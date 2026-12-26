@@ -24,10 +24,12 @@ const (
 	oldName     = "blog-app:old"
 	data        = "blog_data"
 	jobName     = "shop-job-1"
+	newer       = "newer"
 	topName     = "top:1"
 	cache       = "build cache"
 	renamed     = "it got or lost a name after the plan"
 	noContainer = "there is no container"
+	movesFirst  = "the first name moves"
 	inUse       = "a container came to use it after the plan"
 )
 
@@ -196,7 +198,7 @@ func TestRefusesToPlanWhatIsNeeded(t *testing.T) {
 		selection plan.Selection
 		want      string
 	}{
-		{plan.Selection{Images: []string{"shop-web"}}, "the image shop-web:latest cannot go: it is used by shop-web-1 and shop-job-1"},
+		{plan.Selection{Images: []string{"shop-web"}}, "the image shop-web:latest cannot go: used by shop-web-1 and shop-job-1"},
 		{plan.Selection{Images: []string{"shop-web"}, Containers: []string{jobName}}, "cannot go"},
 		{plan.Selection{Containers: []string{"shop-web-1"}}, "the container shop-web-1 cannot go: it is running"},
 		{plan.Selection{Volumes: []string{"shop_data"}}, "the volume shop_data cannot go: it is mounted by shop-web-1"},
@@ -286,7 +288,7 @@ func changes() []change {
 		return func(scene *scene) {
 			if scene.image(image) != nil {
 				scene.fake.Containers = append(scene.fake.Containers,
-					&fake.Container{ID: fake.Hash("new"), Image: fake.Hash(image), State: state})
+					&fake.Container{ID: fake.Hash(newer), Image: fake.Hash(image), State: state})
 			}
 		}
 	}
@@ -322,18 +324,6 @@ func changes() []change {
 			}, inUse,
 		},
 		{
-			"a name moves to a new image",
-			nil,
-			plan.Selection{Images: []string{app}},
-			func(scene *scene) {
-				if image := scene.image("blog-image"); image != nil && slices.Contains(image.Names, appName) {
-					image.Names = slices.DeleteFunc(image.Names, func(name string) bool { return name == appName })
-					scene.fake.Images = append(scene.fake.Images, &fake.Image{ID: fake.Hash("newer"), Names: []string{appName}})
-				}
-			},
-			func(scene *scene) bool { return scene.image("newer") != nil }, "",
-		},
-		{
 			"an image with two names gets a container", twoNames,
 			plan.Selection{Images: []string{fake.Hash("blog-image")}},
 			used("blog-image", "exited"),
@@ -361,6 +351,36 @@ func changes() []change {
 	}
 }
 
+// changesOfNames build another image under a name that is about to go.
+func changesOfNames() []change {
+	moves := func(name string) func(*scene) {
+		return func(scene *scene) {
+			if image := scene.image("blog-image"); image != nil && slices.Contains(image.Names, name) {
+				image.Names = slices.DeleteFunc(image.Names, func(other string) bool { return other == name })
+				scene.fake.Images = append(scene.fake.Images, &fake.Image{ID: fake.Hash(newer), Names: []string{name}})
+			}
+		}
+	}
+	lives := func(scene *scene) bool { return scene.image(newer) != nil }
+	containerd := func(world *fake.Daemon) { world.Containerd = true }
+	both := func(world *fake.Daemon) {
+		world.Containerd = true
+
+		twoNames(world)
+	}
+	all := plan.Selection{Images: []string{fake.Hash("blog-image")}}
+
+	return []change{
+		{"the only name moves", nil, plan.Selection{Images: []string{app}}, moves(appName), lives, ""},
+		{"the only name moves, containerd", containerd, plan.Selection{Images: []string{app}}, moves(appName), lives, ""},
+		{movesFirst, twoNames, all, moves(appName), lives, ""},
+		{"the last name moves", twoNames, all, moves(oldName), lives, ""},
+		{"the first name moves, containerd", both, all, moves(appName), lives, ""},
+		{"the last name moves, containerd", both, all, moves(oldName), lives, ""},
+		{"a name moves that goes alone, containerd", both, plan.Selection{Images: []string{oldName}}, moves(oldName), lives, ""},
+	}
+}
+
 func twoNames(world *fake.Daemon) { world.Images[2].Names = []string{appName, oldName} }
 
 func changesOfOthers() []change {
@@ -382,7 +402,7 @@ func changesOfOthers() []change {
 			plan.Selection{Volumes: []string{data}},
 			func(scene *scene) {
 				if len(scene.fake.Volumes) == 3 {
-					scene.fake.Containers = append(scene.fake.Containers, &fake.Container{ID: "new", Volumes: []string{data}})
+					scene.fake.Containers = append(scene.fake.Containers, &fake.Container{ID: newer, Volumes: []string{data}})
 				}
 			},
 			func(scene *scene) bool { return len(scene.fake.Volumes) == 3 }, "volume is in use",
@@ -396,7 +416,7 @@ func TestLeavesWhatComesIntoUseAfterThePlan(t *testing.T) {
 
 	const most = 12
 
-	for _, change := range append(changes(), changesOfOthers()...) {
+	for _, change := range slices.Concat(changes(), changesOfNames(), changesOfOthers()) {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -408,8 +428,8 @@ func TestLeavesWhatComesIntoUseAfterThePlan(t *testing.T) {
 				}
 			}
 
-			// The one moment between the last look and the removal is left, and only for a name that moves.
-			if lost > 1 {
+			// One moment is left, for a name that is not the last one, in the stores that know no condition.
+			if most := map[bool]int{true: 1}[change.name == movesFirst]; lost > most {
 				t.Errorf("at %d moments a newer image went along", lost)
 			}
 		})
@@ -445,11 +465,36 @@ func (c *change) at(t *testing.T, wait int) bool {
 		t.Errorf("after %d requests: it is gone, kept = %q, requests = %q", wait, kept, scene.fake.Changes())
 	}
 
+	c.agrees(t, scene, kept)
+
 	if wait == 0 && !strings.Contains(kept, c.why) {
 		t.Errorf("kept = %q, want %q", kept, c.why)
 	}
 
+	scene.tidy(t)
+
 	return inTime && !c.survives(scene)
+}
+
+// agrees checks that an image which was to go with all its names is gone when the program says so, and only then.
+func (c *change) agrees(t *testing.T, scene *scene, kept string) {
+	t.Helper()
+
+	gone := scene.image("blog-image") == nil
+	if slices.Equal(c.selection.Images, []string{fake.Hash("blog-image")}) && gone != (kept == "") {
+		t.Errorf("kept = %q, and the image is gone is %v", kept, gone)
+	}
+}
+
+// tidy checks that no name of ours is left on an image.
+func (s *scene) tidy(t *testing.T) {
+	t.Helper()
+
+	for _, image := range s.fake.Images {
+		if slices.ContainsFunc(image.Names, func(name string) bool { return strings.HasPrefix(name, stock.LeftoverRepository) }) {
+			t.Errorf("our name is left on %s", image.ID)
+		}
+	}
 }
 
 func TestLeavesAVolumeThatChanged(t *testing.T) {
@@ -549,35 +594,35 @@ func TestAsksTheRegistryForExactlyThisImage(t *testing.T) {
 		name     string
 		image    fake.Image
 		registry map[string]string
-		want     bool
+		want     plan.Answer
 	}{
-		{"under its name", fake.Image{Names: []string{name}, Digests: []string{hash}}, map[string]string{name: digest}, true},
-		{"gone", fake.Image{Names: []string{name}, Digests: []string{hash}}, nil, false},
+		{"under its name", fake.Image{Names: []string{name}, Digests: []string{hash}}, map[string]string{name: digest}, plan.Same},
+		{"gone", fake.Image{Names: []string{name}, Digests: []string{hash}}, nil, plan.Nowhere},
 		{
 			"moved on, but there",
 			fake.Image{Names: []string{name}, Digests: []string{hash}},
 			map[string]string{name: "sha256:2", hash: digest},
-			true,
+			plan.Newer,
 		},
 		{
 			"moved on and gone",
 			fake.Image{Names: []string{name}, Digests: []string{hash}},
 			map[string]string{name: "sha256:2"},
-			false,
+			plan.Newer,
 		},
 		{
 			"one name is only here",
 			fake.Image{Names: []string{name, "mine:1"}, Digests: []string{hash}},
 			map[string]string{name: digest},
-			false,
+			plan.Nowhere,
 		},
-		{"by its hash", fake.Image{Digests: []string{hash}}, map[string]string{hash: digest}, true},
-		{"made here", fake.Image{Names: []string{name}}, map[string]string{name: digest}, false},
+		{"by its hash", fake.Image{Digests: []string{hash}}, map[string]string{hash: digest}, plan.Same},
+		{"made here", fake.Image{Names: []string{name}}, map[string]string{name: digest}, plan.Here},
 		{
 			"made here, so nobody is asked",
 			fake.Image{Names: []string{name}, Built: true, Digests: []string{hash}},
 			map[string]string{name: digest},
-			false,
+			plan.Here,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -594,9 +639,9 @@ func TestAsksTheRegistryForExactlyThisImage(t *testing.T) {
 				t.Fatalf("take stock: %v", err)
 			}
 
-			got, err := plan.Pullable(t.Context(), scene.daemon, found.Images[0])
+			got, err := plan.AskRegistry(t.Context(), scene.daemon, found.Images[0])
 			if err != nil || got != test.want {
-				t.Errorf("pullable = %v, %v, want %v", got, err, test.want)
+				t.Errorf("answer = %q, %v, want %q", got, err, test.want)
 			}
 		})
 	}

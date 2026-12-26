@@ -20,6 +20,8 @@ const (
 	noProject = "no project"
 	several   = "shared by projects"
 	unknown   = "unknown"
+	upTo      = "up to "
+	wide      = 15
 )
 
 // View is everything a report is made from.
@@ -32,8 +34,10 @@ type View struct {
 	Found map[stock.Key]verdict.Judgement
 	// Unneeded is the plan without any names.
 	Unneeded *plan.Plan
-	// Registry holds what a registry said about images, by their ID, when it was asked.
-	Registry map[string]bool
+	// Registry holds what the registries said about images, by their ID, when they were asked.
+	Registry map[string]plan.Answer
+	// Options are what the user has to add to a command to reach the same daemon.
+	Options string
 }
 
 type table struct {
@@ -66,16 +70,20 @@ func (t *table) String() string {
 }
 
 // size writes a size to the right of a column of nine.
-func size(bytes int64) string { return fmt.Sprintf("%9s", plain.Size(bytes)) }
+func size(mark string, bytes int64) string { return fmt.Sprintf("%9s", mark+plain.Size(bytes)) }
 
 // Span writes an amount that is known between two limits.
 func Span(amount stock.Range) string {
 	low, high := plain.Size(amount.Low), plain.Size(amount.High)
-	if low == high {
-		return high
-	}
 
-	return low + " to " + high
+	switch {
+	case low == high:
+		return high
+	case amount.Low == 0:
+		return upTo + high
+	default:
+		return low + " to " + high
+	}
 }
 
 // Head says which daemon it is about.
@@ -89,22 +97,41 @@ func (v *View) Head() string {
 		plain.Text(v.Daemon.Address))
 }
 
+// takes writes a size, of which nothing is certain when it is an upper limit.
+func takes(bytes int64, limited bool) string {
+	low := map[bool]int64{false: bytes}[limited]
+
+	return Span(stock.Range{Low: low, High: bytes})
+}
+
+// right writes a cell to the right of a column that has room for a limit.
+func right(cell string) string { return fmt.Sprintf("%*s", wide, cell) }
+
 // Overview says what takes the space, by kind and by project.
 func (v *View) Overview() string {
 	kinds := newTable()
-	kinds.row("     SIZE", "WHAT", "COUNT")
-	kinds.row(size(v.Stock.PartSize(stock.PartImages)), "images", count(v.titled()))
-	kinds.row(size(v.Stock.PartSize(stock.PartContainers)), "containers", count(len(v.Stock.Containers)))
-	kinds.row(size(v.Stock.PartSize(stock.PartLogs)), "logs", count(len(v.Stock.Containers)))
-	kinds.row(size(v.Stock.PartSize(stock.PartVolumes)), "volumes", count(len(v.Stock.Volumes)))
-	kinds.row(size(v.Stock.PartSize(stock.PartCache)), "build cache", count(len(v.Stock.Records)))
-	kinds.row(size(v.Stock.Total()), "together")
+	kinds.row(right("SIZE"), "WHAT", "COUNT")
+
+	for _, kind := range []struct {
+		part  stock.Part
+		count int
+	}{
+		{stock.PartImages, v.titled()},
+		{stock.PartContainers, len(v.Stock.Containers)},
+		{stock.PartLogs, len(v.Stock.Containers)},
+		{stock.PartVolumes, len(v.Stock.Volumes)},
+		{stock.PartCache, len(v.Stock.Records)},
+	} {
+		kinds.row(right(takes(v.Stock.PartSize(kind.part), v.Stock.UpTo(kind.part))), string(kind.part), count(kind.count))
+	}
+
+	kinds.row(right(takes(v.Stock.Total(), v.Stock.UpTo(""))), "together")
 
 	projects := newTable()
-	projects.row("     SIZE", "PROJECT", "STATE")
+	projects.row(right("SIZE"), "PROJECT", "STATE")
 
 	for _, project := range v.Projects() {
-		projects.row(size(project.Size), plain.Text(project.Name), project.State)
+		projects.row(right(takes(project.Size, project.UpTo)), plain.Short(project.Name), project.State)
 	}
 
 	text := v.Head() + "\n" + kinds.String() + "\n" + projects.String() + "\n"
@@ -113,8 +140,8 @@ func (v *View) Overview() string {
 		return text + "Nothing is certainly not needed.\n" + v.Unmeasured()
 	}
 
-	return text + "Certainly not needed: " + Span(v.Unneeded.Freed) + unsized(v.Unneeded) +
-		". To see and remove it: layerdust clean\n" + v.Unmeasured()
+	return text + "Certainly not needed: " + Span(v.Unneeded.Freed) + unsized(planned(v.Unneeded)) +
+		". To see and remove it: layerdust clean" + v.Options + "\n" + v.Unmeasured()
 }
 
 func (v *View) titled() int {
@@ -154,16 +181,21 @@ type Project struct {
 	State string `json:"state"`
 	// Size is what only this project holds.
 	Size int64 `json:"size"`
+	// UpTo tells that Size is an upper limit.
+	UpTo bool `json:"up_to,omitempty"`
 }
 
 // Projects divides everything but the build cache over the projects, the largest first.
 func (v *View) Projects() []Project {
 	owners := v.owners()
 	sizes := make(map[string]int64)
+	limits := make(map[string]bool)
 
 	for _, asset := range v.Stock.Assets {
 		if asset.Part != stock.PartCache && !asset.Maybe {
-			sizes[owner(asset, owners)] += asset.Size
+			name := owner(asset, owners)
+			sizes[name] += asset.Size
+			limits[name] = limits[name] || asset.Apparent && asset.Size > 0
 		}
 	}
 
@@ -171,7 +203,7 @@ func (v *View) Projects() []Project {
 	projects := make([]Project, 0, len(sizes))
 
 	for name, state := range states {
-		projects = append(projects, Project{Name: name, State: state, Size: sizes[name]})
+		projects = append(projects, Project{Name: name, State: state, Size: sizes[name], UpTo: limits[name]})
 	}
 
 	slices.SortFunc(projects, func(first, second Project) int {
@@ -180,7 +212,7 @@ func (v *View) Projects() []Project {
 
 	for _, rest := range []string{several, noProject} {
 		if sizes[rest] > 0 {
-			projects = append(projects, Project{Name: rest, Size: sizes[rest]})
+			projects = append(projects, Project{Name: rest, Size: sizes[rest], UpTo: limits[rest]})
 		}
 	}
 
@@ -257,12 +289,17 @@ func (v *View) states() map[string]string {
 	return states
 }
 
-func unsized(planned *plan.Plan) string {
+// planned counts the layers of unknown size in a plan.
+func planned(wanted *plan.Plan) int {
 	total := 0
-	for _, item := range planned.Items {
-		total += item.Unsized
+	for _, item := range wanted.Items {
+		total += len(item.Unsized)
 	}
 
+	return total
+}
+
+func unsized(total int) string {
 	if total == 0 {
 		return ""
 	}

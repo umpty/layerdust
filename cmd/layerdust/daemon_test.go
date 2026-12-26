@@ -20,6 +20,11 @@ import (
 
 const (
 	buildCommand = "build"
+	cleanCommand = "clean"
+	imageOption  = "--image"
+	volumeOption = "--volume"
+	yesOption    = "--yes"
+	quietOption  = "--quiet"
 	localName    = "local"
 	goneName     = "gone"
 )
@@ -46,6 +51,7 @@ type item struct {
 	Removed  bool     `json:"removed"`
 	Kept     string   `json:"kept"`
 	Pullable *bool    `json:"pullable"`
+	Already  bool     `json:"already"`
 }
 
 type project struct {
@@ -58,6 +64,7 @@ type answer struct {
 	amount
 
 	Sizes      map[string]int64 `json:"sizes"`
+	UpTo       []string         `json:"up_to"`
 	Projects   []project        `json:"projects"`
 	Unneeded   amount           `json:"unneeded"`
 	Items      []*item          `json:"items"`
@@ -77,6 +84,8 @@ type lab struct {
 	address string
 	binary  string
 	home    string
+	// changes guards what a test does and notes between two requests.
+	changes sync.Mutex
 }
 
 // newLab refuses every daemon that does not carry the label of a test daemon, because the tests remove things.
@@ -111,7 +120,7 @@ func (l *lab) pull(name string) string {
 	var refusals []string
 
 	for _, registry := range []string{"mirror.gcr.io/library/", "public.ecr.aws/docker/library/", "docker.io/library/"} {
-		output, err := l.try("pull", "--quiet", registry+name)
+		output, err := l.try("pull", quietOption, registry+name)
 		if err == nil {
 			return registry + name
 		}
@@ -152,7 +161,11 @@ func (l *lab) environment() []string {
 }
 
 func (l *lab) try(arguments ...string) (string, error) {
-	command := exec.CommandContext(l.t.Context(), "docker", append([]string{hostOption, l.address}, arguments...)...)
+	return l.shell("docker", append([]string{hostOption, l.address}, arguments...)...)
+}
+
+func (l *lab) shell(name string, arguments ...string) (string, error) {
+	command := exec.CommandContext(l.t.Context(), name, arguments...)
 	command.Env = l.environment()
 	output, err := command.CombinedOutput()
 
@@ -172,7 +185,7 @@ func (l *lab) docker(arguments ...string) string {
 
 func (l *lab) image(name, content string) {
 	l.t.Helper()
-	l.build([]string{buildCommand, "--quiet", "--tag", name}, content)
+	l.build([]string{buildCommand, quietOption, "--tag", name}, content)
 }
 
 func (l *lab) run(arguments ...string) (stdout, stderr string, code int) {
@@ -191,6 +204,10 @@ func (l *lab) runAt(address string, arguments ...string) (stdout, stderr string,
 	command.Stdout = &out
 	command.Stderr = &faults
 	code = exitCode(l.t, run(command))
+
+	// The test reads next what was noted in there.
+	l.changes.Lock()
+	defer l.changes.Unlock()
 
 	return out.String(), faults.String(), code
 }
@@ -221,7 +238,7 @@ func (l *lab) read(text string) answer {
 func (l *lab) disk(command string) string {
 	l.t.Helper()
 
-	return l.docker("run", "--rm", "--volume", "/var/lib/docker:/disk:ro", l.base, "sh", "-c", command)
+	return l.docker("run", "--rm", volumeOption, "/var/lib/docker:/disk:ro", l.base, "sh", "-c", command)
 }
 
 // used is what the daemon has on its disk, measured there and not by the daemon. It waits until that is stable, because
@@ -260,10 +277,10 @@ func (l *lab) used() int64 {
 func (l *lab) cleaned(what string, arguments ...string) {
 	l.t.Helper()
 
-	arguments = append([]string{"clean"}, arguments...)
+	arguments = append([]string{cleanCommand}, arguments...)
 	promised := l.ask(append(arguments, "--dry-run")...)
 	before := l.used()
-	done := l.ask(append(arguments, "--yes")...)
+	done := l.ask(append(arguments, yesOption)...)
 	freed := before - l.used()
 
 	const slack = 600_000
@@ -289,13 +306,13 @@ func (l *lab) cleaned(what string, arguments ...string) {
 func (l *lab) empty() {
 	l.t.Helper()
 
-	if containers := l.docker("ps", "--all", "--quiet"); containers != "" {
+	if containers := l.docker("ps", "--all", quietOption); containers != "" {
 		l.docker(append([]string{"rm", "--force", "--volumes"}, strings.Fields(containers)...)...)
 	}
 
-	for id := range strings.FieldsSeq(l.docker("images", "--all", "--quiet", "--no-trunc")) {
-		if l.docker("inspect", "--type", "image", "--format", "{{join .RepoTags \" \"}}", id) != l.base {
-			// Some went with another one already.
+	for id := range strings.FieldsSeq(l.docker("images", "--all", quietOption, "--no-trunc")) {
+		// Some went with another one already.
+		if name, err := l.try("inspect", "--type", "image", "--format", "{{join .RepoTags \" \"}}", id); err == nil && name != l.base {
 			//nolint:errcheck // the next line shows whether everything is gone
 			_, _ = l.try("rmi", "--force", id)
 		}
@@ -303,11 +320,11 @@ func (l *lab) empty() {
 
 	l.docker("builder", "prune", "--all", "--force")
 
-	if volumes := l.docker("volume", "ls", "--quiet"); volumes != "" {
+	if volumes := l.docker("volume", "ls", quietOption); volumes != "" {
 		l.docker(append([]string{"volume", "rm"}, strings.Fields(volumes)...)...)
 	}
 
-	if left := l.docker("images", "--all", "--quiet"); strings.Contains(left, "\n") {
+	if left := l.docker("images", "--all", quietOption); strings.Contains(left, "\n") {
 		l.t.Fatalf("images are left:\n%s", l.docker("images", "--all"))
 	}
 
@@ -327,7 +344,7 @@ func (l *lab) exists(kind, name string) bool {
 func (l *lab) untagged(content string) string {
 	l.t.Helper()
 
-	return l.build([]string{buildCommand, "--quiet", "--no-cache"}, content)
+	return l.build([]string{buildCommand, quietOption, "--no-cache"}, content)
 }
 
 func (l *lab) build(arguments []string, content string) string {
@@ -356,18 +373,18 @@ func TestDaemonFreesWhatIsPromised(t *testing.T) {
 	lab.docker("run", "--name", "talker", "shop-web", "sh", "-c", "i=0; while [ $i -lt 40000 ]; do echo \"line $i <&> \\\"\"; i=$((i+1)); done; "+
 		file("written", 8))
 	lab.docker("volume", "create", "shop_data")
-	lab.docker("run", "--rm", "--volume", "shop_data:/data", lab.base, "sh", "-c", file("data/rows", 14))
+	lab.docker("run", "--rm", volumeOption, "shop_data:/data", lab.base, "sh", "-c", file("data/rows", 14))
 
 	lab.agrees(5, 2)
 	t.Logf("docker system df says\n%s", lab.docker("system", "df"))
 
-	lab.cleaned("an image, while the build cache stays", "--image", "other")
+	lab.cleaned("an image, while the build cache stays", imageOption, "other")
 	lab.cleaned("a container", "--container", "talker")
-	lab.cleaned("an image that shares its base", "--image", "shop-job")
-	lab.cleaned("a volume", "--volume", "shop_data")
+	lab.cleaned("an image that shares its base", imageOption, "shop-job")
+	lab.cleaned("a volume", volumeOption, "shop_data")
 	lab.cleaned("all build cache", "--cache-age", "0")
-	lab.cleaned("two images with a common base", "--image", "shop-web", "--image", "shop-base")
-	lab.cleaned("an image without build cache", "--image", "text")
+	lab.cleaned("two images with a common base", imageOption, "shop-web", imageOption, "shop-base")
+	lab.cleaned("an image without build cache", imageOption, "text")
 
 	lab.cleaned("the build cache of what is gone", "--cache", "--cache-age", "0")
 
@@ -388,14 +405,14 @@ func TestDaemonLeavesWhatIsNeeded(t *testing.T) {
 	lab.docker("volume", "create", "--label", compose("down"), "down_data")
 	lab.image("stopped-app", "FROM "+lab.base+"\nRUN "+file("stopped", 2)+"\n")
 	lab.docker("run", "--name", "stopped", "--label", compose("up"), "stopped-app", "sh", "-c", "echo hello; "+file("notes", 1))
-	lab.docker("run", "--detach", "--name", "running", "--volume", "/data", lab.base, "sleep", "900")
+	lab.docker("run", "--detach", "--name", "running", volumeOption, "/data", lab.base, "sleep", "900")
 
 	unnamed := lab.docker("volume", "create")
-	lab.docker("run", "--rm", "--volume", unnamed+":/data", lab.base, "sh", "-c", file("data/rows", 3))
+	lab.docker("run", "--rm", volumeOption, unnamed+":/data", lab.base, "sh", "-c", file("data/rows", 3))
 
 	digest := lab.docker("inspect", "--type", "image", "--format", "{{index .RepoDigests 0}}", lab.pull("alpine:3.19"))
 	lab.docker("rmi", strings.Split(digest, "@")[0]+":3.19")
-	lab.docker("pull", "--quiet", digest)
+	lab.docker("pull", quietOption, digest)
 
 	parent := lab.untagged("FROM " + lab.base + "\nRUN " + file("lost", 4) + "\n")
 
@@ -403,11 +420,11 @@ func TestDaemonLeavesWhatIsNeeded(t *testing.T) {
 		t.Errorf("down-app: %+v", entry)
 	}
 
-	if planned := lab.ask("clean", "--dry-run"); len(planned.Items) != 0 {
+	if planned := lab.ask(cleanCommand, "--dry-run"); len(planned.Items) != 0 {
 		t.Errorf("a young machine has %d things that are not needed", len(planned.Items))
 	}
 
-	done := lab.ask("clean", "--yes", "--image-age", "0", "--cache-age", "0")
+	done := lab.ask(cleanCommand, yesOption, "--image-age", "0", "--cache-age", "0")
 	if len(done.Items) == 0 || lab.exists("image", parent) {
 		t.Errorf("the lost image is still there: %+v", done.Items)
 	}
@@ -417,8 +434,8 @@ func TestDaemonLeavesWhatIsNeeded(t *testing.T) {
 	lab.keeps("volume", "down_data", unnamed)
 	lab.docker("start", "--attach", "stopped")
 
-	for _, refused := range [][]string{{"--image", "stopped-app"}, {"--container", "running"}, {"--image", lab.base}} {
-		if _, stderr, code := lab.run(append([]string{"clean", "--yes"}, refused...)...); code != 1 || !strings.Contains(stderr, "cannot go") {
+	for _, refused := range [][]string{{imageOption, "stopped-app"}, {"--container", "running"}, {imageOption, lab.base}} {
+		if _, stderr, code := lab.run(append([]string{cleanCommand, yesOption}, refused...)...); code != 1 || !strings.Contains(stderr, "cannot go") {
 			t.Errorf("%q: exit code %d, %s", refused, code, stderr)
 		}
 	}
@@ -465,41 +482,59 @@ func (l *lab) agrees(less, more int64) {
 func (l *lab) between(wait int, change func()) (address string, changed func() bool) {
 	l.t.Helper()
 
-	target, err := url.Parse("http://" + strings.TrimPrefix(l.address, "tcp://"))
-	if err != nil {
-		l.t.Fatalf("parse %s: %v", l.address, err)
-	}
+	requests := 0
 
-	var (
-		lock     sync.Mutex
-		planned  bool
-		requests int
-	)
-
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		lock.Lock()
-		if planned {
+	return l.proxy(func(*http.Request) {
 			if requests == wait {
 				change()
 			}
 
 			requests++
+		}), func() bool {
+			return requests > wait
 		}
+}
 
-		// The question about plugins is the last one before the plan.
-		planned = planned || strings.HasSuffix(request.URL.Path, "/plugins")
-		lock.Unlock()
+// proxy puts a server before the daemon. It tells of each request after the plan, before the daemon gets it.
+func (l *lab) proxy(before func(request *http.Request)) string {
+	l.t.Helper()
+
+	target, err := url.Parse("http://" + strings.TrimPrefix(l.address, "tcp://"))
+	if err != nil {
+		l.t.Fatalf("parse %s: %v", l.address, err)
+	}
+
+	planned := false
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewUnstartedServer(nil)
+	server.Config.Handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		passed := false
+
+		func() {
+			l.changes.Lock()
+			defer l.changes.Unlock()
+
+			// A test that fails in here ends without an answer, for which the program would wait.
+			defer func() {
+				if !passed {
+					go server.CloseClientConnections()
+				}
+			}()
+
+			if planned {
+				before(request)
+			}
+
+			// The question about plugins is the last one before the plan.
+			planned = planned || strings.HasSuffix(request.URL.Path, "/plugins")
+			passed = true
+		}()
 		proxy.ServeHTTP(writer, request)
-	}))
+	})
+	server.Start()
 	l.t.Cleanup(server.Close)
 
-	return "tcp://" + strings.TrimPrefix(server.URL, "http://"), func() bool {
-		lock.Lock()
-		defer lock.Unlock()
-
-		return requests > wait
-	}
+	return "tcp://" + strings.TrimPrefix(server.URL, "http://")
 }
 
 func TestDaemonKeepsWhatComesIntoUse(t *testing.T) {
@@ -542,8 +577,12 @@ func (l *lab) race(what string, names []string, change func(id string), wait int
 		}
 	})
 
-	_, stderr, code := l.runAt(address, "clean", "--yes", "--image-age", "0", "--image", id)
+	_, stderr, code := l.runAt(address, cleanCommand, yesOption, "--image-age", "0", imageOption, id)
 	l.t.Logf("%s, before request %d: in time %v, exit code %d, %s", what, wait, inTime, code, strings.TrimSpace(stderr))
+
+	if left := l.docker("images", "--all", "--format", "{{.Repository}}"); strings.Contains(left, "layerdust") {
+		l.t.Errorf("%s, before request %d: a name of ours stays:\n%s", what, wait, left)
+	}
 
 	if changed() && inTime {
 		if code != 1 || !l.exists("image", id) {
@@ -557,11 +596,7 @@ func (l *lab) race(what string, names []string, change func(id string), wait int
 
 	l.forget("rm", "user")
 	l.forget("rmi", "race:1", "race:2", "race:kept")
-	l.ask("clean", "--yes", "--image-age", "0")
-
-	if left := l.docker("images", "--all", "--format", "{{.Repository}}"); strings.Contains(left, "layerdust") {
-		l.t.Errorf("%s, before request %d: a name of ours stays:\n%s", what, wait, left)
-	}
+	l.ask(cleanCommand, yesOption, "--image-age", "0")
 }
 
 // forget removes things that may be there.
@@ -585,7 +620,7 @@ func TestDaemonLeavesARunningBuildAlone(t *testing.T) {
 	}
 
 	go func() {
-		output, err := lab.try(buildCommand, "--quiet", "--tag", "busy", folder)
+		output, err := lab.try(buildCommand, quietOption, "--tag", "busy", folder)
 		if err != nil {
 			err = fmt.Errorf("%w: %s", err, output)
 		}
@@ -601,7 +636,7 @@ func TestDaemonLeavesARunningBuildAlone(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	lab.ask("clean", "--yes", "--cache", "--cache-age", "0")
+	lab.ask(cleanCommand, yesOption, "--cache", "--cache-age", "0")
 
 	if err := <-built; err != nil {
 		t.Errorf("the build failed: %v", err)
@@ -627,9 +662,9 @@ func TestDaemonFreesTheStepsOfTheClassicBuilder(t *testing.T) {
 		t.Skipf("no classic builder: %v\n%s", err, output)
 	}
 
-	lab.cleaned("an image of the classic builder", "--image", "classic")
+	lab.cleaned("an image of the classic builder", imageOption, "classic")
 
-	if left := lab.docker("images", "--all", "--quiet"); strings.Contains(left, "\n") {
+	if left := lab.docker("images", "--all", quietOption); strings.Contains(left, "\n") {
 		t.Errorf("steps are left:\n%s", lab.docker("images", "--all"))
 	}
 }
@@ -675,7 +710,7 @@ func TestDaemonCountsEachPlatform(t *testing.T) {
 	before := lab.ask().Sizes["total"]
 
 	for _, platform := range []string{"linux/amd64", "linux/arm64", "linux/s390x"} {
-		lab.docker("pull", "--quiet", "--platform", platform, lab.base)
+		lab.docker("pull", quietOption, "--platform", platform, lab.base)
 	}
 
 	if after := lab.ask(); strings.Contains(strings.Join(after.Unmeasured, " "), "other platforms") {
@@ -707,8 +742,8 @@ func TestDaemonAsksTheRegistry(t *testing.T) {
 	// An image that was built here counts as such, also when it was pushed. So each comes back from the registry.
 	lab.docker("rmi", "localhost:5000/there:1", "localhost:5000/gone:1")
 	lab.docker("builder", "prune", "--all", "--force")
-	lab.docker("pull", "--quiet", "localhost:5000/there:1")
-	lab.docker("pull", "--quiet", "localhost:5000/gone:1")
+	lab.docker("pull", quietOption, "localhost:5000/there:1")
+	lab.docker("pull", quietOption, "localhost:5000/gone:1")
 	lab.docker("exec", "registry", "rm", "-rf", "/var/lib/registry/docker/registry/v2/repositories/gone")
 
 	for name, want := range map[string]bool{"there": true, goneName: false, localName: false} {
@@ -719,7 +754,7 @@ func TestDaemonAsksTheRegistry(t *testing.T) {
 		}
 	}
 
-	lab.ask("clean", "--pullable", "--yes")
+	lab.ask(cleanCommand, "--pullable", yesOption)
 
 	lab.keeps("image", "localhost:5000/gone:1", "localhost:5000/local:1")
 
@@ -733,7 +768,7 @@ func (l *lab) push(name string) {
 	l.t.Helper()
 
 	for range 30 {
-		if _, err := l.try("push", "--quiet", name); err == nil {
+		if _, err := l.try("push", quietOption, name); err == nil {
 			return
 		}
 

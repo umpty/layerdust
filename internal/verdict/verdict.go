@@ -24,9 +24,6 @@ const (
 	InUse Verdict = "in use"
 )
 
-// firstRelease is when docker came out. An image from before then has a made up date.
-const firstRelease = 1363737600
-
 // Rules say when something is old enough.
 type Rules struct {
 	// ImageAge is how old an image without a name has to be.
@@ -133,6 +130,8 @@ func (j *judge) volume(volume *stock.Volume) Judgement {
 
 func (j *judge) content(volume *stock.Volume) string {
 	switch {
+	case len(volume.Services) > 0:
+		return "but wanted by the service " + list(volume.Services)
 	case volume.Elsewhere:
 		return "its data is elsewhere"
 	case strings.HasPrefix(volume.Name, "buildx_buildkit_"):
@@ -161,7 +160,7 @@ func (j *judge) image(image *stock.Image, images map[string]*stock.Image, depth 
 		}
 
 		if child := j.image(images[id], images, depth+1); child.Verdict != Unneeded || judgement.Verdict != Unneeded {
-			judgement = Judgement{InUse, "the image " + plain.Text(images[id].Title()) + " is made from it"}
+			judgement = Judgement{InUse, "the image " + plain.Short(images[id].Title()) + " is made from it"}
 		}
 	}
 
@@ -171,7 +170,7 @@ func (j *judge) image(image *stock.Image, images map[string]*stock.Image, depth 
 }
 
 func (j *judge) ownImage(image *stock.Image) Judgement {
-	if users := j.stock.Users(image.ID); len(users) > 0 {
+	if users := j.stock.Users(image); len(users) > 0 {
 		names := make([]string, 0, len(users))
 		state := " (stopped)"
 
@@ -190,6 +189,10 @@ func (j *judge) ownImage(image *stock.Image) Judgement {
 		return Judgement{InUse, "used by a container"}
 	}
 
+	if len(image.Services) > 0 {
+		return Judgement{ByName, "no container, but wanted by the service " + list(image.Services)}
+	}
+
 	if len(image.Names) > 0 {
 		return Judgement{ByName, "no container, " + origin(image)}
 	}
@@ -198,17 +201,12 @@ func (j *judge) ownImage(image *stock.Image) Judgement {
 		return Judgement{ByName, "no container, pulled by its hash, which a file may ask for"}
 	}
 
-	if image.Created.Unix() < firstRelease {
-		return Judgement{ByName, "no name and no container, but its date is made up"}
+	if image.Arrived.IsZero() {
+		return Judgement{ByName, "no name and no container, but since when it is here is unknown"}
 	}
 
-	newest := image.Created
-	if image.Tagged.After(newest) {
-		newest = image.Tagged
-	}
-
-	if j.stock.Taken.Sub(newest) < j.rules.ImageAge {
-		return Judgement{ByName, "no name and no container, but made " + plain.Ago(newest, j.stock.Taken)}
+	if j.stock.Taken.Sub(image.Arrived) < j.rules.ImageAge {
+		return Judgement{ByName, "no name and no container, but made " + plain.Ago(image.Arrived, j.stock.Taken)}
 	}
 
 	return Judgement{Unneeded, "no name, no container, nothing is made from it"}
@@ -332,10 +330,10 @@ func list(names []string) string {
 	case len(names) == 0:
 		return "nothing"
 	case len(names) == 1:
-		return plain.Text(names[0])
+		return plain.Short(names[0])
 	case len(names) == most:
-		return plain.Text(names[0]) + " and " + plain.Text(names[1])
+		return plain.Short(names[0]) + " and " + plain.Short(names[1])
 	default:
-		return fmt.Sprintf("%s and %d others", plain.Text(names[0]), len(names)-1)
+		return fmt.Sprintf("%s and %d others", plain.Short(names[0]), len(names)-1)
 	}
 }

@@ -104,7 +104,7 @@ func prepare(ctx context.Context, input *command.Input, around *Surroundings) (*
 	progress := newProgress(around)
 
 	taken, err := stock.Take(ctx, daemon, stock.Options{
-		LogLimit: limit, Progress: progress.step,
+		LogLimit: limit, Since: input.ImageAge, Progress: progress.step,
 	})
 
 	progress.end()
@@ -114,7 +114,9 @@ func prepare(ctx context.Context, input *command.Input, around *Surroundings) (*
 	}
 
 	rules := verdict.Rules{ImageAge: input.ImageAge, CacheAge: input.CacheAge}
-	view := &report.View{Daemon: daemon, Stock: taken, Found: verdict.Judge(taken, rules)}
+	view := &report.View{
+		Daemon: daemon, Stock: taken, Found: verdict.Judge(taken, rules), Options: options(input, endpoint),
+	}
 
 	view.Unneeded, err = plan.Make(taken, view.Found, rules, &plan.Selection{})
 	if err != nil {
@@ -122,6 +124,18 @@ func prepare(ctx context.Context, input *command.Input, around *Surroundings) (*
 	}
 
 	return &job{input: input, around: around, view: view, rules: rules, progress: progress}, nil
+}
+
+// options are what has to stand in a command that is printed, so that it reaches the same daemon.
+func options(input *command.Input, endpoint engine.Endpoint) string {
+	switch {
+	case input.Host != "":
+		return " --host " + plain.Quote(endpoint.Address)
+	case input.Context != "":
+		return " --context " + plain.Quote(input.Context)
+	default:
+		return ""
+	}
 }
 
 type job struct {
@@ -205,13 +219,13 @@ func (j *job) askRegistry(ctx context.Context, images []*stock.Image) error {
 		group sync.WaitGroup
 	)
 
-	j.view.Registry = make(map[string]bool, len(images))
+	j.view.Registry = make(map[string]plan.Answer, len(images))
 	next := make(chan *stock.Image)
 
 	for range min(asks, len(images)) {
 		group.Go(func() {
 			for image := range next {
-				pullable, err := plan.Pullable(ctx, j.view.Daemon, image)
+				answer, err := plan.AskRegistry(ctx, j.view.Daemon, image)
 				if err != nil {
 					cancel(err)
 
@@ -219,7 +233,7 @@ func (j *job) askRegistry(ctx context.Context, images []*stock.Image) error {
 				}
 
 				lock.Lock()
-				j.view.Registry[image.ID] = pullable
+				j.view.Registry[image.ID] = answer
 				j.progress.step("registries", len(j.view.Registry), len(images))
 				lock.Unlock()
 			}
@@ -250,21 +264,33 @@ func (j *job) clean(ctx context.Context) error {
 		return err
 	}
 
-	if j.input.DryRun || len(planned.Items) == 0 {
+	planned.Options = j.view.Options
+
+	if j.input.DryRun {
 		return j.show(planned)
 	}
 
-	if !j.input.Yes {
-		if err := j.ask(ctx, planned); err != nil {
+	if len(planned.Items) > 0 {
+		if err := j.agree(ctx, planned); err != nil {
 			return err
 		}
-	} else if !j.input.JSON && !j.input.Quiet {
-		if err := j.show(planned); err != nil {
-			return err
-		}
+
+		return j.remove(ctx, planned)
 	}
 
-	return j.remove(ctx, planned)
+	return errors.Join(j.show(planned), planned.Tidy(ctx, j.view.Daemon, j.view.Stock.Images))
+}
+
+// agree shows the plan, and asks unless the answer was given already.
+func (j *job) agree(ctx context.Context, planned *plan.Plan) error {
+	switch {
+	case !j.input.Yes:
+		return j.ask(ctx, planned)
+	case j.input.JSON, j.input.Quiet:
+		return nil
+	default:
+		return j.show(planned)
+	}
 }
 
 func (j *job) plan(ctx context.Context) (*plan.Plan, error) {
@@ -278,7 +304,7 @@ func (j *job) plan(ctx context.Context) (*plan.Plan, error) {
 		}
 
 		for _, image := range j.view.Stock.Images {
-			if j.view.Registry[image.ID] {
+			if j.view.Registry[image.ID] == plan.Same {
 				selection.Pullable = append(selection.Pullable, image.ID)
 			}
 		}
@@ -339,29 +365,20 @@ func (j *job) remove(ctx context.Context, planned *plan.Plan) error {
 	var results []plan.Result
 
 	stayed := false
-
+	untidy := planned.Tidy(ctx, j.view.Daemon, j.view.Stock.Images)
 	stopped := planned.Run(ctx, j.view.Daemon, func(result plan.Result) {
 		results = append(results, result)
 		stayed = stayed || result.Kept != nil
 
-		if result.Kept != nil && !j.input.JSON {
-			j.around.say(fmt.Sprintf("layerdust: %s stays: %s\n", named(result.Item), plain.Text(result.Kept.Error())))
-		}
+		j.tell(result)
 	})
 
-	if j.input.JSON {
-		if err := j.print(j.view.PlanJSON(planned, results)); err != nil {
-			return errors.Join(err, stopped)
-		}
-	} else if !j.input.Quiet {
-		text := "Came free on the disk of the daemon: " + report.Span(report.Freed(planned, results)) + "\n"
-		if err := j.print(text, nil); err != nil {
-			return errors.Join(err, stopped)
-		}
+	if err := j.summary(planned, results); err != nil {
+		return errors.Join(err, stopped)
 	}
 
-	if stopped != nil {
-		return stopped //nolint:wrapcheck // it says already that it was stopped
+	if stopped != nil || untidy != nil {
+		return errors.Join(stopped, untidy)
 	}
 
 	if stayed {
@@ -369,6 +386,28 @@ func (j *job) remove(ctx context.Context, planned *plan.Plan) error {
 	}
 
 	return nil
+}
+
+// tell says at once what did not go as planned.
+func (j *job) tell(result plan.Result) {
+	switch {
+	case j.input.JSON:
+	case result.Kept != nil:
+		j.around.say(fmt.Sprintf("layerdust: %s stays: %s\n", named(result.Item), plain.Lines(result.Kept.Error())))
+	case result.Already && !j.input.Quiet:
+		j.around.say(fmt.Sprintf("layerdust: %s was gone already\n", named(result.Item)))
+	}
+}
+
+func (j *job) summary(planned *plan.Plan, results []plan.Result) error {
+	switch {
+	case j.input.JSON:
+		return j.print(j.view.PlanJSON(planned, results))
+	case j.input.Quiet:
+		return nil
+	default:
+		return j.print(j.view.Result(planned, results), nil)
+	}
 }
 
 func named(item *plan.Item) string {

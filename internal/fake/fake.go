@@ -3,6 +3,7 @@
 package fake
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -18,10 +19,13 @@ import (
 )
 
 const (
-	labels = "Labels"
-	bytes  = "Size"
-	force  = "force"
-	images = "images"
+	labels  = "Labels"
+	bytes   = "Size"
+	force   = "force"
+	images  = "images"
+	kindKey = "Type"
+	nameKey = "Name"
+	created = "Created"
 )
 
 // Layer is one layer of an image.
@@ -52,6 +56,8 @@ type Image struct {
 	Parent string
 	// Created is when it was made.
 	Created time.Time
+	// Below is when its lowest step was made, when that is not the same.
+	Below time.Time
 	// Tagged is when it last got a name.
 	Tagged time.Time
 	// Labels were set when it was made.
@@ -60,6 +66,8 @@ type Image struct {
 	Foreign int64
 	// Built tells that it was made here, for daemons that know.
 	Built bool
+	// BuiltAt is when, for daemons that know.
+	BuiltAt time.Time
 	// Pulled tells that it came from a registry, for daemons that know.
 	Pulled bool
 }
@@ -86,8 +94,30 @@ type Container struct {
 	Log []string
 	// Driver is that of its log.
 	Driver string
-	// Volumes are the names of what it mounts.
+	// Volumes are the names of the volumes it mounts.
 	Volumes []string
+	// Images are the names or IDs of the images it mounts.
+	Images []string
+}
+
+// Service is a service of a swarm that runs nowhere.
+type Service struct {
+	// Name is its name.
+	Name string
+	// Image is what it asks for.
+	Image string
+	// Volume is a volume it asks for.
+	Volume string
+}
+
+// Event is something that happened to an image.
+type Event struct {
+	// Action is create, load or another word.
+	Action string
+	// ID names the image.
+	ID string
+	// When is when.
+	When time.Time
 }
 
 // Volume is a volume.
@@ -142,6 +172,12 @@ type Daemon struct {
 	Volumes []*Volume
 	// Records are its build cache.
 	Records []*Record
+	// Services are those of its swarm.
+	Services []*Service
+	// Worker makes it a member of a swarm that is no manager.
+	Worker bool
+	// Events are what it remembers.
+	Events []*Event
 	// Registry says which hash each reference has in the registry.
 	Registry map[string]string
 	// Plugins is the number of its plugins.
@@ -152,6 +188,8 @@ type Daemon struct {
 	Deaf bool
 	// Busy lets the registry refuse to answer.
 	Busy bool
+	// Says is how it refuses.
+	Says string
 	// Broken is a path at which the daemon fails.
 	Broken string
 	// Heals is after how many failures it goes on, or 0 for never.
@@ -159,6 +197,7 @@ type Daemon struct {
 
 	lock     sync.Mutex
 	before   func(method, path string)
+	after    func(method, path string)
 	requests []string
 }
 
@@ -206,6 +245,14 @@ func (d *Daemon) Before(call func(method, path string)) {
 	d.before = call
 }
 
+// After calls something after each request, before it is answered.
+func (d *Daemon) After(call func(method, path string)) {
+	d.lock.Lock()
+	defer d.lock.Unlock()
+
+	d.after = call
+}
+
 // Left counts what is still there.
 func (d *Daemon) Left() (images, containers, volumes int) {
 	d.lock.Lock()
@@ -246,6 +293,11 @@ func (d *Daemon) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	content, refused := d.answer(request, path)
+
+	if d.after != nil {
+		d.after(request.Method, path)
+	}
+
 	if d.Broken != "" && d.Broken == path {
 		refused = &refusal{http.StatusInternalServerError, "out of order"}
 
@@ -308,6 +360,10 @@ func (d *Daemon) look(path, kind, name, what string) (any, *refusal) {
 		return d.info(), nil
 	case "/system/df":
 		return d.usage(), nil
+	case "/services":
+		return d.services(), nil
+	case "/events":
+		return d.events(), nil
 	case "/images/json":
 		return d.images(), nil
 	case "/containers/json":
@@ -352,7 +408,7 @@ func (d *Daemon) object(kind, name, what string) (any, *refusal) {
 
 func (d *Daemon) published(name string) (any, *refusal) {
 	if d.Busy {
-		return nil, &refusal{http.StatusInternalServerError, "toomanyrequests: You have reached your pull rate limit"}
+		return nil, &refusal{http.StatusInternalServerError, cmp.Or(d.Says, "toomanyrequests: You have reached your pull rate limit")}
 	}
 
 	if digest := d.Registry[name]; digest != "" {
@@ -364,6 +420,10 @@ func (d *Daemon) published(name string) (any, *refusal) {
 
 func (d *Daemon) info() map[string]any {
 	info := map[string]any{"ServerVersion": d.Version["Version"], "Driver": "overlay2", "SystemTime": Now()}
+	if len(d.Services) > 0 || d.Worker {
+		info["Swarm"] = map[string]any{"LocalNodeState": "active", "ControlAvailable": !d.Worker}
+	}
+
 	if d.Containerd {
 		info["Driver"] = "overlayfs"
 		info["DriverStatus"] = [][2]string{{"driver-type", "io.containerd.snapshotter.v1"}}
@@ -372,7 +432,42 @@ func (d *Daemon) info() map[string]any {
 	return info
 }
 
+func (d *Daemon) services() []map[string]any {
+	services := make([]map[string]any, 0, len(d.Services))
+
+	for _, service := range d.Services {
+		container := map[string]any{
+			"Image": service.Image, "Mounts": []map[string]string{{kindKey: "volume", "Source": service.Volume}},
+		}
+		services = append(services, map[string]any{"Spec": map[string]any{
+			nameKey: service.Name, "TaskTemplate": map[string]any{"ContainerSpec": container},
+		}})
+	}
+
+	return services
+}
+
+func (d *Daemon) events() []byte {
+	var text []byte
+
+	for _, event := range d.Events {
+		text = fmt.Appendf(text, `{"Type":"image","Action":%q,"Actor":{"ID":%q},"timeNano":%d}`+"\n",
+			event.Action, event.ID, event.When.UnixNano())
+	}
+
+	return text
+}
+
+// image finds an image. In the store of containerd a name with a tag and a hash means the image that has both.
 func (d *Daemon) image(reference string) *Image {
+	if name, hash, exact := strings.Cut(reference, "@"); exact && d.Containerd {
+		for _, image := range d.Images {
+			if image.ID == hash && slices.Contains(image.Names, name) {
+				return image
+			}
+		}
+	}
+
 	for _, image := range d.Images {
 		if image.ID == reference || slices.Contains(image.Names, reference) || slices.Contains(image.Digests, reference) {
 			return image
@@ -418,7 +513,7 @@ func (d *Daemon) images() []map[string]any {
 		size, shared := d.sizes(image)
 		list = append(list, map[string]any{
 			"Id": image.ID, "ParentId": image.Parent, "RepoTags": image.Names, "RepoDigests": image.Digests,
-			"Created": image.Created.Unix(), bytes: size, "SharedSize": shared, "Containers": d.Claims[image.ID], labels: image.Labels,
+			created: image.Created.Unix(), bytes: size, "SharedSize": shared, "Containers": d.Claims[image.ID], labels: image.Labels,
 		})
 	}
 
@@ -433,7 +528,7 @@ func (i *Image) describe() map[string]any {
 
 	identity := map[string]any{}
 	if i.Built {
-		identity["Build"] = []map[string]string{{"Ref": "x"}}
+		identity["Build"] = []map[string]any{{"Ref": "x", "CreatedAt": i.BuiltAt}}
 	}
 
 	if i.Pulled {
@@ -442,7 +537,7 @@ func (i *Image) describe() map[string]any {
 
 	return map[string]any{
 		"Id": i.ID, "RepoTags": i.Names, "RepoDigests": i.Digests, "Identity": identity,
-		"RootFS": map[string]any{"Layers": hashes}, "Metadata": map[string]any{"LastTagTime": i.Tagged},
+		"RootFS": map[string]any{"Layers": hashes}, created: i.Created.Format(time.RFC3339Nano), "Metadata": map[string]any{"LastTagTime": i.Tagged},
 	}
 }
 
@@ -456,6 +551,14 @@ func (i *Image) history() []map[string]any {
 		steps = append(steps, map[string]any{"CreatedBy": setting, bytes: 0})
 	}
 
+	for index := range steps {
+		steps[index][created] = i.Created.Unix()
+	}
+
+	if len(steps) > 0 && !i.Below.IsZero() {
+		steps[0][created] = i.Below.Unix()
+	}
+
 	slices.Reverse(steps)
 
 	return steps
@@ -467,7 +570,11 @@ func (d *Daemon) containers() []map[string]any {
 	for _, container := range d.Containers {
 		mounts := make([]map[string]string, 0, len(container.Volumes))
 		for _, name := range container.Volumes {
-			mounts = append(mounts, map[string]string{"Type": "volume", "Name": name})
+			mounts = append(mounts, map[string]string{kindKey: "volume", nameKey: name})
+		}
+
+		for _, name := range container.Images {
+			mounts = append(mounts, map[string]string{kindKey: "image", nameKey: name})
 		}
 
 		below := int64(0)
@@ -482,7 +589,7 @@ func (d *Daemon) containers() []map[string]any {
 
 		containers = append(containers, map[string]any{
 			"Id": container.ID, "Names": []string{"/" + container.Name}, "Image": "as it was named", "ImageID": container.Image,
-			labels: container.Labels, "State": container.State, "Created": container.Started.Unix(),
+			labels: container.Labels, "State": container.State, created: container.Started.Unix(),
 			"SizeRw": container.Written, "SizeRootFs": container.Written + below, "Mounts": mounts,
 		})
 	}
@@ -529,7 +636,7 @@ func (d *Daemon) usage() map[string]any {
 		}
 
 		volumes = append(volumes, map[string]any{
-			"Name": volume.Name, "Driver": driver, "CreatedAt": volume.Created.Format(time.RFC3339), labels: volume.Labels,
+			nameKey: volume.Name, "Driver": driver, "CreatedAt": volume.Created.Format(time.RFC3339), labels: volume.Labels,
 			"Options": volume.Options, "UsageData": map[string]int{bytes: int(volume.Size), "RefCount": len(d.users(volume.Name)) + d.Claims[volume.Name]},
 		})
 	}
@@ -584,6 +691,10 @@ func (d *Daemon) remove(kind, name string) (any, *refusal) {
 			return nil, &refusal{http.StatusConflict, "remove " + name + ": volume is in use"}
 		}
 
+		if !slices.ContainsFunc(d.Volumes, func(one *Volume) bool { return one.Name == name }) {
+			return nil, missing("volume: " + name)
+		}
+
 		d.Volumes = slices.DeleteFunc(d.Volumes, func(one *Volume) bool { return one.Name == name })
 	}
 
@@ -607,34 +718,71 @@ func (i *Image) without(name string) (names, digests []string) {
 	return names, digests
 }
 
-// removeImage takes one name. With the last name the image goes, unless a container uses it.
+// removeImage takes one name. With the last name the image goes, unless a container uses it. By its ID an image goes that
+// has no names in two repositories, and no two tags.
 func (d *Daemon) removeImage(name string) (any, *refusal) {
 	image := d.image(name)
 	if image == nil {
 		return nil, missing("image: " + name)
 	}
 
-	if name == image.ID && len(image.Names) > 1 {
+	name = d.plainName(image, name)
+	if name == image.ID && image.several() {
 		return nil, &refusal{http.StatusConflict, "conflict: image is referenced in multiple repositories"}
 	}
 
-	names, digests := image.without(name)
-
-	// The store of containerd shows a name with a hash for every image. Removing by one takes all names in one go.
+	// The store of containerd shows the hash of a repository for every image there, and it takes all names with it.
 	shown := d.Containerd && strings.Contains(name, "@") && !slices.Contains(image.Names, name)
-	if name != image.ID && len(names)+len(digests) > 0 && !shown {
+
+	names, digests := image.without(name)
+	if name != image.ID && !shown && len(names)+len(digests) > 0 {
 		image.Names, image.Digests = names, digests
 
-		return []any{}, nil
+		return []map[string]string{{"Untagged": name}}, nil
 	}
 
+	return d.drop(image)
+}
+
+// plainName drops the condition from a name. Only the store of containerd knows one.
+func (d *Daemon) plainName(image *Image, name string) string {
+	tag, _, _ := strings.Cut(name, "@")
+	if d.Containerd && slices.Contains(image.Names, tag) {
+		return tag
+	}
+
+	return name
+}
+
+func (d *Daemon) drop(image *Image) (any, *refusal) {
 	if slices.ContainsFunc(d.Containers, func(one *Container) bool { return one.Image == image.ID }) {
 		return nil, &refusal{http.StatusConflict, "conflict: a container is using its referenced image"}
 	}
 
 	d.Images = slices.DeleteFunc(d.Images, func(one *Image) bool { return one == image })
+	steps := []map[string]string{{"Deleted": image.ID}}
 
-	return []map[string]string{{"Deleted": image.ID}}, nil
+	for _, name := range image.Names {
+		steps = append(steps, map[string]string{"Untagged": name})
+	}
+
+	return steps, nil
+}
+
+// several tells whether the names are more than one tag with the hashes of its repository.
+func (i *Image) several() bool {
+	repositories := make(map[string]bool)
+
+	for _, name := range i.Names {
+		repositories[name[:strings.LastIndexByte(name, ':')]] = true
+	}
+
+	for _, name := range i.Digests {
+		repository, _, _ := strings.Cut(name, "@")
+		repositories[repository] = true
+	}
+
+	return len(i.Names) > 1 || len(repositories) > 1
 }
 
 func (d *Daemon) prune(request *http.Request) (any, *refusal) {

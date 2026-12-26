@@ -48,7 +48,7 @@ type Settings struct {
 
 // Endpoint is where a daemon listens.
 type Endpoint struct {
-	// Address is the location, without a user name or password in it.
+	// Address is the location. A password is never in it, and a user name only with ssh.
 	Address string
 
 	location *url.URL
@@ -249,6 +249,9 @@ func parse(host string, secure *tls.Config) (Endpoint, error) {
 	}
 
 	shown := location.Scheme + "://" + location.Host + location.Path
+	if user := location.User.Username(); location.Scheme == schemeSSH && user != "" {
+		shown = location.Scheme + "://" + url.User(user).String() + "@" + location.Host
+	}
 
 	return Endpoint{Address: shown, location: location, secure: secure}, nil
 }
