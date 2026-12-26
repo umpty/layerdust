@@ -116,6 +116,19 @@ func Ago(moment, now time.Time) string {
 	return "just now"
 }
 
+// Name makes a name safe to print and cuts the hash in it to the length that docker prints.
+func Name(name string) string {
+	const whole = 64
+
+	place := len(name) - whole
+	if place >= 0 && (place == 0 || strings.HasSuffix(name[:place], "@sha256:")) &&
+		strings.Trim(name[place:], "0123456789abcdef") == "" {
+		name = name[:place+longID]
+	}
+
+	return Text(name)
+}
+
 // ShortID cuts the hash of an object to the length that docker prints.
 func ShortID(id string) string {
 	id = id[strings.IndexByte(id, ':')+1:]

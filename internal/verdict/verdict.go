@@ -168,17 +168,17 @@ func (j *judge) image(image *stock.Image, images map[string]*stock.Image, depth 
 func (j *judge) ownImage(image *stock.Image) Judgement {
 	if users := j.stock.Users(image.ID); len(users) > 0 {
 		names := make([]string, 0, len(users))
-		stopped := "stopped "
+		state := " (stopped)"
 
 		for _, user := range users {
 			names = append(names, user.Name)
 
 			if user.Running() {
-				stopped = ""
+				state = ""
 			}
 		}
 
-		return Judgement{InUse, "used by " + stopped + list(names)}
+		return Judgement{InUse, "used by " + list(names) + state}
 	}
 
 	if image.Claimed > 0 {

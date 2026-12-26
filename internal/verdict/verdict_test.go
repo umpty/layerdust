@@ -67,7 +67,7 @@ func TestKeepsAnImageOfAStoppedContainer(t *testing.T) {
 		{ID: "c", Name: "c", Image: fake.Hash("lost-image"), State: "dead"},
 	}
 
-	expect(t, judge(t, daemon), stock.KindImage, fake.Hash("lost-image"), verdict.InUse, "used by stopped a and 2 others")
+	expect(t, judge(t, daemon), stock.KindImage, fake.Hash("lost-image"), verdict.InUse, "used by a and 2 others (stopped)")
 	expect(t, judge(t, daemon), stock.KindContainer, "b", verdict.ByName, "never started, made unknown")
 }
 

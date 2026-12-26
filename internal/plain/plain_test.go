@@ -1,6 +1,7 @@
 package plain_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,16 @@ func TestWritesHowLongAgo(t *testing.T) {
 
 func TestShortensHashes(t *testing.T) {
 	t.Parallel()
+
+	hash := strings.Repeat("0123456789abcdef", 4)
+
+	for name, want := range map[string]string{
+		hash: "0123456789ab", "a@sha256:" + hash: "a@sha256:0123456789ab", "a" + hash: "a" + hash, "a\nb": `a\nb`,
+	} {
+		if got := plain.Name(name); got != want {
+			t.Errorf("Name(%q) = %q", name, got)
+		}
+	}
 
 	for id, want := range map[string]string{"sha256:0123456789abcdef": "0123456789ab", "short": "short", "": ""} {
 		if got := plain.ShortID(id); got != want {

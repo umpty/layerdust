@@ -265,7 +265,7 @@ func TestFindsObjects(t *testing.T) {
 	for name, want := range map[string]string{
 		"debian:13": "base-image", "docker.io/library/debian:13": "base-image", "shop-web": "web-image",
 		fake.Hash("lost-image"): "lost-image", fake.Hash("lost-image")[7:20]: "lost-image",
-		"redis@" + fake.Hash("redis"): "pinned-image",
+		"redis@" + fake.Hash("redis"): "pinned-image", "redis@" + fake.Hash("redis")[:19]: "pinned-image",
 	} {
 		found := taken.FindImages(name)
 		if len(found) != 1 || found[0].ID != fake.Hash(want) {
@@ -275,6 +275,7 @@ func TestFindsObjects(t *testing.T) {
 
 	expect(t, "nothing", len(taken.FindImages("")), 0)
 	expect(t, "unknown", len(taken.FindImages("debian")), 0)
+	expect(t, "a hash that is cut too short", len(taken.FindImages("redis@"+fake.Hash("redis")[:18])), 0)
 	expect(t, "a short name of a volume", len(taken.FindVolumes(fake.Hash("nameless")[7:15])), 0)
 	expect(t, "a cut name of a volume", len(taken.FindVolumes(fake.Hash("nameless")[7:27])), 1)
 	expect(t, "a cut name of a named volume", len(taken.FindVolumes("shop_dat")), 0)

@@ -305,7 +305,10 @@ func (s *Stock) PartSize(part Part) int64 {
 
 // FindImages returns the images that a name or the start of an ID means.
 func (s *Stock) FindImages(reference string) []*Image {
+	const enough = 12
+
 	full := FullName(reference)
+	_, digest, pinned := strings.Cut(reference, "@sha256:")
 	hash, isHash := strings.CutPrefix(reference, "sha256:")
 	hash = strings.ToLower(hash)
 
@@ -313,7 +316,8 @@ func (s *Stock) FindImages(reference string) []*Image {
 
 	for _, image := range s.Images {
 		for _, name := range slices.Concat(image.Names, image.Digests) {
-			if FullName(name) == full && !isHash {
+			known := FullName(name)
+			if !isHash && (known == full || pinned && len(digest) >= enough && strings.HasPrefix(known, full)) {
 				return []*Image{image}
 			}
 		}
@@ -360,9 +364,9 @@ func (s *Stock) FindVolumes(name string) []*Volume {
 		return []*Volume{exact}
 	}
 
-	var found []*Volume
-
 	const enough = 12
+
+	var found []*Volume
 
 	for _, volume := range s.Volumes {
 		if isHash(volume.Name) && len(name) >= enough && strings.HasPrefix(volume.Name, name) {

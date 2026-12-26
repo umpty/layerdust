@@ -247,7 +247,7 @@ func (v *View) List(entries []*Entry) string {
 			used = "never"
 		}
 
-		name := plain.Text(entry.Name)
+		name := plain.Name(entry.Name)
 		if len(entry.Names) > 1 {
 			name += " +" + strings.TrimSpace(count(len(entry.Names)-1))
 		}
@@ -294,5 +294,40 @@ func (v *View) Plan(planned *plan.Plan) string {
 		}
 	}
 
-	return v.Head() + "\n" + rows.String() + "\nTogether: " + Span(planned.Freed) + unsized(planned) + "\n"
+	text := v.Head() + "\n" + rows.String() + "\nTogether: " + Span(planned.Freed) + unsized(planned) + "\n"
+	if v.stays(planned) {
+		text += "Build cache that stays holds layers of these images too. To take it along: --cache --cache-age 0\n"
+	}
+
+	return text
+}
+
+// stays tells whether layers of the planned images stay on the disk, because of build cache outside the plan.
+func (v *View) stays(planned *plan.Plan) bool {
+	gone := make(map[stock.Key]bool)
+
+	for _, item := range planned.Items {
+		gone[item.Key] = item.OnlyName == ""
+
+		for _, id := range item.Records {
+			gone[stock.Key{Kind: stock.KindRecord, ID: id}] = true
+		}
+	}
+
+	return slices.ContainsFunc(v.Stock.Assets, func(asset *stock.Asset) bool {
+		images, stays := false, false
+
+		for _, holder := range slices.Concat(asset.Holders, asset.Doubt) {
+			images = images || gone[holder] && holder.Kind == stock.KindImage
+			if !gone[holder] {
+				if holder.Kind != stock.KindRecord {
+					return false
+				}
+
+				stays = true
+			}
+		}
+
+		return asset.Size > 0 && images && stays
+	})
 }
