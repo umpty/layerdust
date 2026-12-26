@@ -58,7 +58,7 @@ layerdust clean --cache --cache-age 30d
 layerdust clean --pullable
 ```
 
-`--pullable` asks the registries which unused images they still have, exactly as they are here, and takes those. The registries learn the names of these images then. `layerdust help clean` describes every option. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
+`--pullable` asks the registries which unused images they still have, exactly as they are here, and takes those. The registries learn the names of these images then. `layerdust help clean` describes every option. A name can also be the first 12 letters of an ID, as `docker` prints it, but not less. `--json` works everywhere, see [docs/json.md](docs/json.md). `layerdust completions <shell>` prints a completion script and `layerdust man` the manual page.
 
 It finds the daemon the way `docker` does, with `DOCKER_HOST`, contexts and ssh, or takes `--host` and `--context`.
 

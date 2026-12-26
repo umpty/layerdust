@@ -308,10 +308,12 @@ func (s *Stock) PartSize(part Part) int64 {
 	return total
 }
 
+// enough is how much of a hash has to be given. Docker takes less, but then a name such as db or cafe that is not there
+// means whatever starts with it.
+const enough = 12
+
 // FindImages returns the images that a name or the start of an ID means.
 func (s *Stock) FindImages(reference string) []*Image {
-	const enough = 12
-
 	full := FullName(reference)
 	_, digest, pinned := strings.Cut(reference, "@sha256:")
 	hash, isHash := strings.CutPrefix(reference, "sha256:")
@@ -327,7 +329,7 @@ func (s *Stock) FindImages(reference string) []*Image {
 			}
 		}
 
-		if hash != "" && strings.HasPrefix(strings.TrimPrefix(image.ID, "sha256:"), hash) {
+		if len(hash) >= enough && strings.HasPrefix(strings.TrimPrefix(image.ID, "sha256:"), hash) {
 			found = append(found, image)
 		}
 	}
@@ -344,7 +346,7 @@ func (s *Stock) FindContainers(reference string) []*Container {
 			return []*Container{container}
 		}
 
-		if reference != "" && strings.HasPrefix(container.ID, reference) {
+		if len(reference) >= enough && strings.HasPrefix(container.ID, reference) {
 			found = append(found, container)
 		}
 	}
@@ -368,8 +370,6 @@ func (s *Stock) FindVolumes(name string) []*Volume {
 	if exact := s.FindVolume(name); exact != nil {
 		return []*Volume{exact}
 	}
-
-	const enough = 12
 
 	var found []*Volume
 
