@@ -20,6 +20,8 @@ import (
 const (
 	labels = "Labels"
 	bytes  = "Size"
+	force  = "force"
+	images = "images"
 )
 
 // Layer is one layer of an image.
@@ -142,6 +144,10 @@ type Daemon struct {
 	Registry map[string]string
 	// Plugins is the number of its plugins.
 	Plugins int
+	// Claims is how many containers the daemon says that use an image or a volume, without listing them.
+	Claims map[string]int
+	// Deaf lets the daemon say yes to a removal and do nothing.
+	Deaf bool
 	// Busy lets the registry refuse to answer.
 	Busy bool
 	// Broken is a path at which the daemon fails.
@@ -266,6 +272,15 @@ func (d *Daemon) answer(request *http.Request, path string) (any, *refusal) {
 
 	switch {
 	case request.Method == http.MethodDelete:
+		if request.URL.Query().Get(force) != "0" || request.URL.Query().Get("v") == "1" ||
+			parts[0] == images && request.URL.Query().Get("noprune") != "1" {
+			return nil, &refusal{http.StatusTeapot, "a removal that takes more than was asked"}
+		}
+
+		if d.Deaf {
+			return []any{}, nil
+		}
+
 		return d.remove(parts[0], strings.Join(parts[1:], "/"))
 	case path == "/build/prune":
 		return d.prune(request)
@@ -297,7 +312,7 @@ func (d *Daemon) look(path, kind, name, what string) (any, *refusal) {
 
 func (d *Daemon) object(kind, name, what string) (any, *refusal) {
 	switch kind {
-	case "images":
+	case images:
 		image := d.image(name)
 		if image == nil {
 			return nil, missing("image: " + name)
@@ -388,17 +403,17 @@ func (d *Daemon) sizes(image *Image) (size, shared int64) {
 }
 
 func (d *Daemon) images() []map[string]any {
-	images := make([]map[string]any, 0, len(d.Images))
+	list := make([]map[string]any, 0, len(d.Images))
 
 	for _, image := range d.Images {
 		size, shared := d.sizes(image)
-		images = append(images, map[string]any{
+		list = append(list, map[string]any{
 			"Id": image.ID, "ParentId": image.Parent, "RepoTags": image.Names, "RepoDigests": image.Digests,
-			"Created": image.Created.Unix(), bytes: size, "SharedSize": shared, "Containers": -1, labels: image.Labels,
+			"Created": image.Created.Unix(), bytes: size, "SharedSize": shared, "Containers": d.Claims[image.ID], labels: image.Labels,
 		})
 	}
 
-	return images
+	return list
 }
 
 func (i *Image) describe() map[string]any {
@@ -506,7 +521,7 @@ func (d *Daemon) usage() map[string]any {
 
 		volumes = append(volumes, map[string]any{
 			"Name": volume.Name, "Driver": driver, "CreatedAt": volume.Created.Format(time.RFC3339), labels: volume.Labels,
-			"Options": volume.Options, "UsageData": map[string]int{bytes: int(volume.Size), "RefCount": len(d.users(volume.Name))},
+			"Options": volume.Options, "UsageData": map[string]int{bytes: int(volume.Size), "RefCount": len(d.users(volume.Name)) + d.Claims[volume.Name]},
 		})
 	}
 
@@ -542,7 +557,7 @@ func without(names []string, name string) []string {
 
 func (d *Daemon) remove(kind, name string) (any, *refusal) {
 	switch kind {
-	case "images":
+	case images:
 		return d.removeImage(name)
 	case "containers":
 		container := d.container(name)
