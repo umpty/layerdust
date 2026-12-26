@@ -62,13 +62,15 @@ Go: the program is a client of an HTTP interface over sockets, TLS and ssh, whic
 
 | Verdict | What gets it |
 |---|---|
-| Not needed | An image without a name and without a hash name, that no container uses or mounts, that no image is made from and no service wants, and that is certainly here for more than a day. Build cache that no build used for a week, and that nothing newer is made on |
+| Not needed | An image without a name and without a hash name, that no container uses or mounts, that no image is made from and no service wants, and that is older than a day by every sign that Docker gives. Build cache that no build used for a week, and that nothing newer is made on |
 | By name | Everything else that could go: images with a name, images pulled by their hash, stopped containers, volumes, recent build cache |
 | In use | Images that a container runs or mounts, also a stopped one, volumes that a container mounts, containers that run, build cache of a running build |
 
 A volume never goes without its name.
 
 The date in an image is only what its builder wrote there. Docker gives a build a date with a fraction of a second, and a tool that sets the date by hand, for example with `SOURCE_DATE_EPOCH`, gives a whole second. So a date is trusted only with a fraction, when it is not older than Docker and not older than a layer below. Where the daemon tells more, the latest counts: when the image was built here, when it got its last name, and what it noted about loading and pulling. An image without a date to trust has no known age and goes by name only.
+
+One case is left. On overlay2 the daemon notes nothing when an image without a name is loaded from a file with `docker load`, also in Docker 29.10. When its date looks real, it has the age of its making, and `clean` can take it right after the loading.
 
 `--pullable` takes an image only when the registry gives exactly this one under each of its names. That an older image is still there under its hash does not count, because a project asks for the name. The registry is asked again right before the removal.
 

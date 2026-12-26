@@ -23,6 +23,8 @@ var (
 	errKeepsNewer = errors.New("these names belong to a newer image now, and stay there")
 	errGiveBack   = errors.New("it lost names that could not be given back, which this does")
 	errOurs       = errors.New("it keeps the name")
+	errMaybeOurs  = errors.New("it may keep this name, which the next run takes away")
+	errOther      = errors.New("another run was at it in the same moment, and it is still there")
 	errAlone      = errors.New("no other image has a name")
 )
 
@@ -42,15 +44,35 @@ func (r *runner) name(ctx context.Context, item *Item) error {
 	}
 
 	removed, err := r.daemon.RemoveImage(ctx, r.exact(item, item.OnlyName))
-	if err != nil {
-		return already(err)
-	}
 
-	if removed.Image {
+	switch {
+	case engine.IsMissing(err):
+		return r.vanished(ctx, item, item.OnlyName)
+	case err != nil:
+		return err //nolint:wrapcheck // it says already what was tried
+	case removed.Image:
 		return r.wrong(ctx, item, item.OnlyName)
+	default:
+		return nil
+	}
+}
+
+// vanished tells an image that somebody else removed from one whose name moved to a new image. The store of containerd
+// drops the old image then.
+func (r *runner) vanished(ctx context.Context, item *Item, names ...string) error {
+	if r.elsewhere(ctx, item, names) {
+		return errMoved
 	}
 
-	return nil
+	return errAlready
+}
+
+func (r *runner) elsewhere(ctx context.Context, item *Item, names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		now, err := r.daemon.Image(ctx, name, nil)
+
+		return err == nil && now.ID != item.Key.ID
+	})
 }
 
 // tags are the names of an image, without those that this program gives.
@@ -74,8 +96,12 @@ func (r *runner) exact(item *Item, name string) string {
 // that, so each step is one that it refuses, or that does nothing, when the image is not what it was.
 func (r *runner) image(ctx context.Context, item *Item) error {
 	now, err := r.daemon.Image(ctx, item.Key.ID, nil)
+	if engine.IsMissing(err) {
+		return r.vanished(ctx, item, item.Names...)
+	}
+
 	if err != nil {
-		return already(err)
+		return err //nolint:wrapcheck // it says already what was tried
 	}
 
 	err = r.unchanged(ctx, item, &now)
@@ -92,20 +118,33 @@ func (r *runner) image(ctx context.Context, item *Item) error {
 	case errors.Is(err, errWent):
 		// The later names moved to another image meanwhile, so the last one went before its turn.
 		return nil
-	case err == nil, errors.Is(err, errAlready):
-		return err
+	case errors.Is(err, errAlready):
+		return r.vanished(ctx, item, item.Names...)
+	case err == nil:
+		return nil
 	}
 
-	return errors.Join(err, r.giveBack(ctx, item, taken), dropLeftover(ctx, r.daemon, item.Key.ID, Leftover(item.Key.ID)))
+	err = errors.Join(err, r.giveBack(ctx, item, taken))
+	if ours := Leftover(item.Key.ID); r.needsName(item, &now) || slices.Contains(now.RepoTags, ours) {
+		err = errors.Join(err, dropLeftover(ctx, r.daemon, item.Key.ID, ours))
+	}
+
+	return err
+}
+
+// needsName tells whether an image has nothing by which it could be removed safely, so that it gets a name of ours.
+func (r *runner) needsName(item *Item, now *engine.Image) bool {
+	named := slices.ContainsFunc(now.RepoTags, func(name string) bool { return name != noName && name != Leftover(item.Key.ID) })
+
+	return !named && (r.plan.stock.Containerd || len(now.RepoDigests) == 0)
 }
 
 // takeImage removes an image in the way that its store allows. It returns the names that went before something failed.
 func (r *runner) takeImage(ctx context.Context, item *Item, now *engine.Image) ([]string, error) {
 	names := slices.DeleteFunc(slices.Clone(now.RepoTags), func(name string) bool { return name == noName })
-	unnamed := len(names) == 0 || slices.Equal(names, []string{Leftover(item.Key.ID)})
 
 	switch {
-	case unnamed && (r.plan.stock.Containerd || len(now.RepoDigests) == 0):
+	case r.needsName(item, now):
 		return nil, r.nameless(ctx, item)
 	case r.plan.stock.Containerd:
 		return r.byName(ctx, item, names)
@@ -168,21 +207,28 @@ func (*runner) renamed(item *Item, now *engine.Image) bool {
 // nameless removes an image without a name. It gets a name of ours first and then loses it, because an image goes only
 // with its last name: when somebody names it meanwhile, it stays.
 func (r *runner) nameless(ctx context.Context, item *Item) error {
+	var removed engine.Removed
+
 	err := r.daemon.Tag(ctx, item.Key.ID, stock.LeftoverRepository, leftoverTag(item.Key.ID))
-	if err != nil {
-		return already(err)
+	if err == nil {
+		removed, err = r.daemon.RemoveImage(ctx, r.exact(item, Leftover(item.Key.ID)))
 	}
 
-	removed, err := r.daemon.RemoveImage(ctx, r.exact(item, Leftover(item.Key.ID)))
-	if err != nil {
-		return already(err)
-	}
+	switch {
+	case engine.IsMissing(err):
+		// Only our name is missing for sure. A second run uses the same one, and can have taken it back.
+		if err = r.still(ctx, item); errors.Is(err, errRemains) {
+			return errOther
+		}
 
-	if removed.Image {
+		return err
+	case err != nil:
+		return err
+	case removed.Image:
 		return nil
+	default:
+		return r.still(ctx, item)
 	}
-
-	return r.still(ctx, item)
 }
 
 // byName removes an image from the store of containerd. It returns the names that went before something failed.
@@ -336,6 +382,10 @@ func (r *runner) still(ctx context.Context, item *Item) error {
 		return errRenamed
 	}
 
+	if r.elsewhere(ctx, item, item.Names) {
+		return errMoved
+	}
+
 	return errRemains
 }
 
@@ -437,11 +487,16 @@ func dropLeftover(ctx context.Context, daemon *engine.Daemon, id, name string) e
 		_, err = daemon.RemoveImage(ctx, name)
 	}
 
-	if err != nil && !engine.IsMissing(err) {
-		return fmt.Errorf("%w %s: %w", errOurs, name, err)
-	}
+	_, refused := errors.AsType[*engine.RefusalError](err)
 
-	return nil
+	switch {
+	case err == nil, engine.IsMissing(err):
+		return nil
+	case refused, errors.Is(err, errAlone):
+		return fmt.Errorf("%w %s: %w", errOurs, name, err)
+	default:
+		return fmt.Errorf("%w: %s: %w", errMaybeOurs, name, err)
+	}
 }
 
 func moveLeftover(ctx context.Context, daemon *engine.Daemon, id, name string) error {

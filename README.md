@@ -66,12 +66,12 @@ It finds the daemon the way `docker` does, with `DOCKER_HOST`, contexts and ssh,
 
 | Goes with `clean` | Goes only when it is named | Never goes |
 |---|---|---|
-| Images without a name that no container uses, here for more than a day | Images with a name, also of a project that is down | What a container uses or mounts, also a stopped one |
+| Images without a name that no container uses, older than a day | Images with a name, also of a project that is down | What a container uses or mounts, also a stopped one |
 | Build cache that was not used for a week | Images pulled by their hash | Containers that run |
 | | Stopped containers | Build cache of a running build |
 | | Volumes, with or without a name | |
 
-Everything is looked at again right before it goes. An image that got a name or a container since the plan stays, and so does a volume whose size changed. A name that moved to a new image stays with that one. Then the exit code is 1 and the message says what stayed.
+Everything is looked at again right before it goes. An image that got a name or a container since the plan stays, and so does a volume whose size changed. A name that moved to a new image stays with that one. When something could not go as planned, the exit code is 1 and the message says what and why.
 
 ### Compared with docker system prune
 
@@ -87,6 +87,7 @@ Everything is looked at again right before it goes. An image that got a name or 
 - On overlay2 Docker counts bytes, and the disk gives whole blocks. With many small files an image takes more: 7 percent on the machine of the example, there 4.0 GB instead of 3.8 GB.
 - Files that the daemon itself has lost track of.
 - Since when an image is here. The date in an image is the one of its making, and some builds set it by hand. Newer versions of Docker tell more. Without a certain date an image without a name stays until it is named.
+- On overlay2, when an image without a name was loaded from a file. Docker does not note that there, so such an image has the age of its making, not of its loading.
 - Over a network it reads only 1 MB of each log, and says which are longer. `--log-limit 1G` reads more.
 
 ### Docker Desktop

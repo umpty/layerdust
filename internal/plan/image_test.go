@@ -161,6 +161,109 @@ func TestTakesOnlyItsOwnNameFromAnImageThatStays(t *testing.T) {
 	}
 }
 
+func TestTellsNoNameOfItsOwnThatAnImageNeverHad(t *testing.T) {
+	t.Parallel()
+
+	for store, containerd := range stores() {
+		world := fake.Shop()
+		world.Containerd = containerd
+		scene := newScene(t, world)
+		planned := scene.must(&plan.Selection{Images: []string{appName}})
+		broken := false
+
+		scene.fake.Before(func(method, _ string) {
+			broken = broken || method == http.MethodDelete
+			if broken {
+				panic(http.ErrAbortHandler)
+			}
+		})
+
+		if kept := scene.run(planned); kept == "" || strings.Contains(kept, stock.LeftoverRepository) {
+			t.Errorf("%s: kept = %q", store, kept)
+		}
+	}
+}
+
+// An image without a name gets one of ours. When the connection dies, nobody knows whether it has that one still.
+func TestClaimsNoNameThatNobodySaw(t *testing.T) {
+	t.Parallel()
+
+	for store, containerd := range stores() {
+		for last := range 6 {
+			world := fake.Shop()
+			world.Containerd = containerd
+			scene := newScene(t, world)
+			planned := scene.must(&plan.Selection{Images: []string{fake.Hash("lost-image")}})
+			count := 0
+
+			scene.fake.Before(func(string, string) {
+				count++
+				if count > last {
+					panic(http.ErrAbortHandler)
+				}
+			})
+
+			kept := scene.run(planned)
+			if strings.Contains(kept, "it keeps the name") {
+				t.Errorf("%s, after %d requests: kept = %q", store, last, kept)
+			}
+
+			ours := plan.Leftover(fake.Hash("lost-image"))
+			if image := scene.image("lost-image"); image != nil && slices.Contains(image.Names, ours) && !strings.Contains(kept, ours) {
+				t.Errorf("%s, after %d requests: the name of ours is not told, kept = %q", store, last, kept)
+			}
+		}
+	}
+}
+
+func TestDoesNotCallAnImageGoneThatIsThere(t *testing.T) {
+	t.Parallel()
+
+	for store, containerd := range stores() {
+		world := fake.Shop()
+		world.Containerd = containerd
+		scene := newScene(t, world)
+		planned := scene.must(&plan.Selection{Images: []string{fake.Hash("lost-image")}})
+
+		// A second run takes its name back, which is the same one, because a container came.
+		scene.fake.Before(func(method, _ string) {
+			if method == http.MethodDelete {
+				scene.image("lost-image").Names = nil
+			}
+		})
+
+		if kept := scene.run(planned); !strings.Contains(kept, "another run was at it") || scene.image("lost-image") == nil {
+			t.Errorf("%s: kept = %q", store, kept)
+		}
+	}
+}
+
+// The store of containerd drops an image whose only name goes to a new one.
+func TestSaysThatANameMovedWhenItsImageIsGone(t *testing.T) {
+	t.Parallel()
+
+	for _, wait := range []string{http.MethodGet, http.MethodDelete} {
+		for _, names := range [][]string{{appName}, {appName, oldName}} {
+			world := fake.Shop()
+			world.Containerd = true
+			world.Images[2].Names = names
+			scene := newScene(t, world)
+			planned := scene.must(&plan.Selection{Images: []string{appName}})
+
+			scene.fake.Before(func(method, _ string) {
+				if method == wait && scene.image("blog-image") != nil {
+					scene.fake.Images[2] = &fake.Image{ID: fake.Hash(newer), Names: names}
+				}
+			})
+
+			kept := scene.run(planned)
+			if !strings.Contains(kept, "the name went to another image after the plan") || scene.image(newer) == nil {
+				t.Errorf("%s, %q: kept = %q", wait, names, kept)
+			}
+		}
+	}
+}
+
 func TestSaysWhenANewNameWentAlong(t *testing.T) {
 	t.Parallel()
 
