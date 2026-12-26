@@ -415,9 +415,9 @@ func TestDaemonLeavesWhatIsNeeded(t *testing.T) {
 		t.Errorf("the lost image is still there: %+v", done.Items)
 	}
 
-	lab.expect("image", true, "down-app", "stopped-app", digest, lab.base)
-	lab.expect("container", true, "stopped", "running")
-	lab.expect("volume", true, "down_data", unnamed)
+	lab.keeps("image", "down-app", "stopped-app", digest, lab.base)
+	lab.keeps("container", "stopped", "running")
+	lab.keeps("volume", "down_data", unnamed)
 	lab.docker("start", "--attach", "stopped")
 
 	for _, refused := range [][]string{{"--image", "stopped-app"}, {"--container", "running"}, {"--image", lab.base}} {
@@ -427,12 +427,12 @@ func TestDaemonLeavesWhatIsNeeded(t *testing.T) {
 	}
 }
 
-func (l *lab) expect(kind string, there bool, names ...string) {
+func (l *lab) keeps(kind string, names ...string) {
 	l.t.Helper()
 
 	for _, name := range names {
-		if l.exists(kind, name) != there {
-			l.t.Errorf("the %s %s is there: %v, want %v", kind, name, !there, there)
+		if !l.exists(kind, name) {
+			l.t.Errorf("the %s %s is gone", kind, name)
 		}
 	}
 }
@@ -678,8 +678,11 @@ func TestDaemonAsksTheRegistry(t *testing.T) {
 
 	lab.ask("clean", "--pullable", "--yes")
 
-	lab.expect("image", false, "localhost:5000/there:1")
-	lab.expect("image", true, "localhost:5000/gone:1", "localhost:5000/local:1")
+	lab.keeps("image", "localhost:5000/gone:1", "localhost:5000/local:1")
+
+	if lab.exists("image", "localhost:5000/there:1") {
+		t.Error("the image that can be pulled again is still there")
+	}
 }
 
 // push waits for the registry to start.
