@@ -30,8 +30,6 @@ const (
 type Options struct {
 	// LogLimit is how much of a log is read at most.
 	LogLimit int64
-	// Now is the time to compare with.
-	Now time.Time
 	// Progress is told what is read, how far it is and how much there is.
 	Progress func(what string, done, total int)
 }
@@ -50,7 +48,7 @@ func Take(ctx context.Context, daemon *engine.Daemon, options Options) (*Stock, 
 	gather := &gatherer{
 		daemon:  daemon,
 		options: options,
-		stock:   &Stock{Taken: options.Now, Containerd: daemon.Info.Containerd()},
+		stock:   &Stock{Taken: daemon.Info.SystemTime, Began: time.Now(), Containerd: daemon.Info.Containerd()},
 		layers:  make(map[string]*layer),
 		shared:  make(map[string]int64),
 	}
@@ -489,6 +487,10 @@ func (g *gatherer) goneImages(summaries []engine.ContainerSummary) {
 }
 
 func (g *gatherer) others(ctx context.Context) error {
+	if g.stock.Containerd && !g.daemon.KnowsVariants() {
+		g.skipf("what images have for other platforms than that of the daemon, which this version of Docker does not tell")
+	}
+
 	unsized := 0
 
 	for _, entry := range g.stock.Records {

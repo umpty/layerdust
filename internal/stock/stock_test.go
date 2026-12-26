@@ -30,7 +30,7 @@ func takeWith(t *testing.T, daemon *fake.Daemon, limit int64) *stock.Stock {
 	t.Helper()
 
 	taken, err := stock.Take(t.Context(), daemon.Open(t), stock.Options{
-		LogLimit: limit, Now: fake.Now(), Progress: func(string, int, int) {},
+		LogLimit: limit, Progress: func(string, int, int) {},
 	})
 	if err != nil {
 		t.Fatalf("take stock: %v", err)

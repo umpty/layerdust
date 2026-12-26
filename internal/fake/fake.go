@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -340,7 +339,7 @@ func (d *Daemon) published(name string) (any, *refusal) {
 }
 
 func (d *Daemon) info() map[string]any {
-	info := map[string]any{"ServerVersion": d.Version["Version"], "Driver": "overlay2"}
+	info := map[string]any{"ServerVersion": d.Version["Version"], "Driver": "overlay2", "SystemTime": Now()}
 	if d.Containerd {
 		info["Driver"] = "overlayfs"
 		info["DriverStatus"] = [][2]string{{"driver-type", "io.containerd.snapshotter.v1"}}
@@ -641,12 +640,12 @@ func until(request *http.Request) (int64, error) {
 	}
 
 	for text := range filters["until"] {
-		number, err := strconv.ParseInt(text, 10, 64)
+		length, err := time.ParseDuration(text)
 		if err != nil {
 			return 0, fmt.Errorf("until: %w", err)
 		}
 
-		return number, nil
+		return Now().Add(-length).Unix(), nil
 	}
 
 	return 0, nil

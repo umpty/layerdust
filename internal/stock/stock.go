@@ -228,8 +228,10 @@ type Record struct {
 
 // Stock is everything on a daemon.
 type Stock struct {
-	// Taken is when it was read.
+	// Taken is when it was read, on the clock of the daemon.
 	Taken time.Time
+	// Began is the same moment on the clock of this machine.
+	Began time.Time
 	// Containerd tells whether the images are in the store of containerd.
 	Containerd bool
 	// Images are the images.

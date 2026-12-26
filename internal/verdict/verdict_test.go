@@ -17,7 +17,7 @@ func judge(t *testing.T, daemon *fake.Daemon) map[stock.Key]verdict.Judgement {
 	t.Helper()
 
 	taken, err := stock.Take(t.Context(), daemon.Open(t), stock.Options{
-		LogLimit: 1000, Now: fake.Now(), Progress: func(string, int, int) {},
+		LogLimit: 1000, Progress: func(string, int, int) {},
 	})
 	if err != nil {
 		t.Fatalf("take stock: %v", err)

@@ -328,7 +328,9 @@ func (r *runner) cache(ctx context.Context, item *Item) error {
 		reach = engine.Everything
 	}
 
-	pruned, err := r.daemon.PruneCache(ctx, r.plan.Cutoff, reach)
+	unused := r.plan.stock.Taken.Sub(r.plan.Cutoff) + time.Since(r.plan.stock.Began)
+
+	pruned, err := r.daemon.PruneCache(ctx, unused, reach)
 	if err != nil {
 		return err //nolint:wrapcheck // it says already what was tried
 	}

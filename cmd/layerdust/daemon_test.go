@@ -199,7 +199,7 @@ func (l *lab) ask(arguments ...string) answer {
 
 	stdout, stderr, code := l.run(append(arguments, "--json")...)
 	if code != 0 {
-		l.t.Fatalf("layerdust %s: exit code %d\n%s", strings.Join(arguments, " "), code, stderr)
+		l.t.Fatalf("layerdust %s: exit code %d\n%s%s", strings.Join(arguments, " "), code, stderr, stdout)
 	}
 
 	return l.read(stdout)
@@ -635,6 +635,10 @@ func TestDaemonCountsEachPlatform(t *testing.T) {
 
 	for _, platform := range []string{"linux/amd64", "linux/arm64", "linux/s390x"} {
 		lab.docker("pull", "--quiet", "--platform", platform, lab.base)
+	}
+
+	if after := lab.ask(); strings.Contains(strings.Join(after.Unmeasured, " "), "other platforms") {
+		t.Skip("the daemon does not tell, and that is said")
 	}
 
 	if grown := lab.ask().Sizes["total"] - before; grown < 5_000_000 {

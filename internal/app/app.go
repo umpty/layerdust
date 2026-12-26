@@ -92,7 +92,7 @@ func prepare(ctx context.Context, input *command.Input, around *Surroundings) (*
 	progress := newProgress(around)
 
 	taken, err := stock.Take(ctx, daemon, stock.Options{
-		LogLimit: input.LogLimit, Now: around.Now(), Progress: progress.step,
+		LogLimit: input.LogLimit, Progress: progress.step,
 	})
 
 	progress.end()

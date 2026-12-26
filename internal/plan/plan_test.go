@@ -41,7 +41,7 @@ func (s *scene) plan(selection *plan.Selection) (*plan.Plan, error) {
 	s.t.Helper()
 
 	taken, err := stock.Take(s.t.Context(), s.daemon, stock.Options{
-		LogLimit: 1000, Now: fake.Now(), Progress: func(string, int, int) {},
+		LogLimit: 1000, Progress: func(string, int, int) {},
 	})
 	if err != nil {
 		s.t.Fatalf("take stock: %v", err)
@@ -526,7 +526,7 @@ func TestAsksTheRegistryForExactlyThisImage(t *testing.T) {
 			world.Registry = test.registry
 			scene := newScene(t, world)
 
-			taken, err := stock.Take(t.Context(), scene.daemon, stock.Options{Now: fake.Now(), Progress: func(string, int, int) {}})
+			taken, err := stock.Take(t.Context(), scene.daemon, stock.Options{Progress: func(string, int, int) {}})
 			if err != nil {
 				t.Fatalf("take stock: %v", err)
 			}

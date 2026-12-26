@@ -32,8 +32,8 @@ type Info struct {
 	DriverStatus [][2]string
 	// OperatingSystem is where the daemon runs.
 	OperatingSystem string
-	// DockerRootDir is where it stores everything.
-	DockerRootDir string
+	// SystemTime is the time on its clock.
+	SystemTime time.Time
 }
 
 // Containerd tells whether the images are in the store of containerd.

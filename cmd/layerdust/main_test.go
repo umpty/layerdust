@@ -58,7 +58,7 @@ func (s *session) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case strings.HasSuffix(request.URL.Path, "/version"):
 		text = `{"ApiVersion":"1.52"}`
 	case strings.HasSuffix(request.URL.Path, "/info"):
-		text = `{"ServerVersion":"29.0.0","Driver":"overlay2"}`
+		text = `{"ServerVersion":"29.0.0","Driver":"overlay2","SystemTime":"2026-05-20T12:00:00Z"}`
 	case strings.HasSuffix(request.URL.Path, "/system/df"):
 		if s.block != nil {
 			close(s.reached)

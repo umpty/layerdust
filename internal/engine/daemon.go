@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +33,7 @@ var (
 	errVersion  = errors.New("reports a version that cannot be read")
 	errPodman   = errors.New("is Podman, which stores and removes in another way")
 	errWindows  = errors.New("keeps Windows containers, which this program does not know")
+	errTime     = errors.New("the daemon does not tell what time it is")
 	errLong     = errors.New("the answer of the daemon is too long")
 	errRedirect = errors.New("the daemon answers with a redirect")
 )
@@ -89,6 +91,10 @@ func Open(ctx context.Context, endpoint Endpoint) (*Daemon, error) {
 
 	if err := daemon.get(ctx, "/info", nil, &daemon.Info); err != nil {
 		return nil, fmt.Errorf("ask the daemon about itself: %w", err)
+	}
+
+	if daemon.Info.SystemTime.Unix() <= 0 {
+		return nil, errTime
 	}
 
 	return daemon, nil
@@ -228,6 +234,9 @@ func (d *Daemon) History(ctx context.Context, reference string, platform *Platfo
 	return steps, nil
 }
 
+// KnowsVariants tells whether the daemon lists the platforms of an image.
+func (d *Daemon) KnowsVariants() bool { return d.version >= manifestsVersion }
+
 // KnowsPlatforms tells whether the daemon describes each platform of an image apart.
 func (d *Daemon) KnowsPlatforms() bool { return d.version >= platformVersion }
 
@@ -357,9 +366,12 @@ const (
 	Everything
 )
 
-// PruneCache removes the build cache that was not used since cutoff and that no build uses now.
-func (d *Daemon) PruneCache(ctx context.Context, cutoff time.Time, reach Reach) (Pruned, error) {
-	filters, err := json.Marshal(map[string]map[string]bool{"until": {strconv.FormatInt(cutoff.Unix(), 10): true}})
+// PruneCache removes the build cache that was not used for some time and that no build uses now. The time is sent as a
+// length, because older daemons refuse a moment.
+func (d *Daemon) PruneCache(ctx context.Context, unused time.Duration, reach Reach) (Pruned, error) {
+	seconds := int64(math.Ceil(unused.Seconds()))
+
+	filters, err := json.Marshal(map[string]map[string]bool{"until": {strconv.FormatInt(seconds, 10) + "s": true}})
 	if err != nil {
 		return Pruned{}, fmt.Errorf("write a filter: %w", err)
 	}

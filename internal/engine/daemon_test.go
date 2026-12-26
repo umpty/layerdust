@@ -214,7 +214,7 @@ func TestReadsBothFormsOfUsage(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		text := `{"ApiVersion":"1.57"}`
+		text := `{"ApiVersion":"1.57","SystemTime":"2026-05-20T12:00:00Z"}`
 		if strings.HasSuffix(request.URL.Path, "/system/df") {
 			text = `{"ImageUsage":{"Items":[{"Id":"a"}]},"ContainerUsage":{"Items":[{"Id":"b"}]},` +
 				`"VolumeUsage":{"Items":[{"Name":"c"}]},"BuildCacheUsage":{"Items":[{"ID":"d","Parent":"e"}]}}`
