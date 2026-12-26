@@ -233,7 +233,9 @@ func TestDaemonKeepsAnImageThatAContainerMounts(t *testing.T) {
 	}
 
 	lost := lab.untagged("FROM " + lab.base + "\nRUN echo lost > /which\n")
-	if !lab.create("holder-of-lost", lost) {
+	// Docker 29.0 makes a file name of the whole ID, which is too long for one.
+	short := strings.TrimPrefix(lost, "sha256:")[:12]
+	if !lab.create("holder-of-lost", short) {
 		t.Fatal("no container")
 	}
 
@@ -250,7 +252,7 @@ func TestDaemonKeepsAnImageThatAContainerMounts(t *testing.T) {
 
 	lab.docker("rm", "holder-of-lost")
 
-	address, _ := lab.between(0, func() { lab.create("late", lost) })
+	address, _ := lab.between(0, func() { lab.create("late", short) })
 	if _, stderr, code := lab.runAt(address, cleanCommand, yesOption, "--image-age", "0"); code != 1 || !lab.exists("image", lost) {
 		t.Errorf("the image of a late container is gone: exit code %d, %s", code, stderr)
 	}
