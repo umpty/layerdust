@@ -261,6 +261,9 @@ func (d *Daemon) Left() (images, containers, volumes int) {
 	return len(d.Images), len(d.Containers), len(d.Volumes)
 }
 
+// Settle waits for the request that is still going on. A test reads the daemon after that, also when a connection broke.
+func (d *Daemon) Settle() { d.Changes() }
+
 // Changes lists the requests that change something, in their order.
 func (d *Daemon) Changes() []string {
 	d.lock.Lock()

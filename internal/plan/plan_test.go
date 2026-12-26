@@ -87,6 +87,8 @@ func (s *scene) run(planned *plan.Plan) string {
 			kept = append(kept, result.Item.Title+": "+result.Kept.Error())
 		}
 	})
+	s.fake.Settle()
+
 	if err != nil {
 		s.t.Fatalf("run: %v", err)
 	}
