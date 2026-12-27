@@ -4,8 +4,6 @@
 
 Explains what takes the disk space of Docker and removes only what is certainly not needed.
 
-Not released yet.
-
 ## Install and update
 
 ```sh
@@ -86,6 +84,7 @@ Everything is looked at again right before it goes. An image that got a name or 
 - Docker gives the length of the files in a volume, and on overlay2 also of those in a container. A file with holes, like the disk of a virtual machine or some databases, takes less. So these sizes, and what comes free, say `up to`.
 - On overlay2 Docker counts bytes, and the disk gives whole blocks. With many small files an image takes more: 7 percent on the machine of the example, there 4.0 GB instead of 3.8 GB.
 - Files that the daemon itself has lost track of.
+- Docker 28.5 with the store of containerd sometimes says that build cache shares nothing with an image when it does. Then the sizes are off by those layers. What goes and what stays does not depend on it.
 - Since when an image is here. The date in an image is the one of its making, and some builds set it by hand. Newer versions of Docker tell more. Without a certain date an image without a name stays until it is named.
 - On overlay2, when an image without a name was loaded from a file. Docker does not note that there, so such an image has the age of its making, not of its loading.
 - Over a network it reads only 1 MB of each log, and says which are longer. `--log-limit 1G` reads more.
