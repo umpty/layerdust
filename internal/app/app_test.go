@@ -57,6 +57,8 @@ func (s *session) run(ctx context.Context, arguments ...string) (stdout, stderr 
 		}},
 		Input: strings.NewReader(s.input), Output: &out, Errors: &faults, Asks: s.input != "", Watched: s.watched, Now: s.clock,
 	})
+	s.fake.Settle()
+
 	if err != nil {
 		faults.WriteString("layerdust: " + err.Error() + "\n")
 	}
