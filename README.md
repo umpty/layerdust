@@ -91,7 +91,7 @@ Everything is looked at again right before it goes. An image that got a name or 
 
 ### Docker Desktop
 
-What comes free is space on the disk of the daemon. With Docker Desktop that disk is one file on the Mac, `Docker.raw`. Measured with Docker Desktop 4.35: after 1.6 GB was removed, the file gave them back to macOS within 6 seconds. Its length stays what it was, up to the limit in the settings, so look at `du -h` and not at `ls -l`. Windows was not measured.
+What comes free is space on the disk of the daemon. With Docker Desktop that disk is one file on the Mac, `Docker.raw`. The file gives freed space back to macOS within seconds. Its length stays what it was, up to the limit in the settings, so look at `du -h` and not at `ls -l`.
 
 ### Logs
 
